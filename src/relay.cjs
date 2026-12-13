@@ -8,14 +8,14 @@ const validToken = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(v
 const validName = value => typeof value === 'string' && /^[\p{L}\p{N} _-]{1,24}$/u.test(value) && value.trim() === value;
 const MAX_BODY = 16 * 1024 * 1024;
 const paths=new Set(['/create','/direct','/campaign','/join','/poll','/map/reset','/map','/asset','/asset/reset','/asset/get','/appearance','/appearance/restore','/input','/snapshot','/leave']);
-paths.add('/mods/send');
+
 paths.add('/clock');
 function turnInterval(ms){
   requireRequest(Number.isInteger(ms)&&ms>=500&&ms<=10000,'Use 0.5 to 10 seconds per turn');
   return ms;
 }
-const chunkSize=2*1024*1024;
-const bodyLimit=path=>path==='/mods/send'?3*1024*1024:['/map','/snapshot'].includes(path)?MAX_BODY:['/asset','/appearance'].includes(path)?400*1024:64*1024;
+
+const bodyLimit=path=>['/map','/snapshot'].includes(path)?MAX_BODY:['/asset','/appearance'].includes(path)?400*1024:64*1024;
 function modManifest(list){
   requireRequest(Array.isArray(list)&&list.length<=256,'Invalid mod list');
   return list.map(m=>{
@@ -24,16 +24,6 @@ function modManifest(list){
   });
 }
 // One bounded, transient request per room. No filesystem access or archive cache.
-function requestMod(room,hash,offset){
-  const mod=room.mods?.find(m=>m.hash===hash);
-  requireRequest(mod&&Number.isSafeInteger(offset)&&offset>=0&&offset<mod.size&&offset%chunkSize===0,'Invalid mod request');
-  requireRequest(!room.transfer,'Another download is in progress',409);
-  return new Promise(resolve=>{
-    const timer=setTimeout(()=>finish({waiting:true}),7000);
-    function finish(result){clearTimeout(timer);room.transfer=null;resolve(result);}
-    room.transfer={info:{id:randomBytes(16).toString('hex'),hash,offset,length:Math.min(chunkSize,mod.size-offset)},finish};
-  });
-}
 function pngDimensions(bytes) {
   const crc=buffer=>{let c=0xffffffff;for(const b of buffer){c^=b;for(let i=0;i<8;i++)c=(c>>>1)^((c&1)?0xedb88320:0);}return (c^0xffffffff)>>>0;};
   requireRequest(bytes.length>=45&&bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])),'Expected PNG image');
@@ -72,7 +62,7 @@ function createRelay({ roundMs = 1000, idleMs = 30000, now = Date.now, certifica
     finally{if(passwordQueue.length)passwordQueue.shift()();else passwordWorkers--;}
   }
   const rooms = new Map();
-  function discardRoom(room){room.transfer?.finish({denied:true});cachedBytes-=room.mapBytes+room.assetBytes+room.snapshotBytes;rooms.delete(room.id);}
+  function discardRoom(room){cachedBytes-=room.mapBytes+room.assetBytes+room.snapshotBytes;rooms.delete(room.id);}
   function discardMap(room,hash){const map=room.maps.get(hash);if(map){room.mapBytes-=map.bytes;cachedBytes-=map.bytes;room.maps.delete(hash);}}
   const peers = room => [...room.players.values()].filter(p => p.connected);
   function roster(room) { return [...room.players.values()].map(({ id, name, connected, profileId }) => ({ id, name, connected, ...(profileId ? {profileId} : {}) })); }
@@ -119,12 +109,12 @@ function createRelay({ roundMs = 1000, idleMs = 30000, now = Date.now, certifica
     if(now()>=nextCleanup){nextCleanup=now()+30000;for(const table of [buckets,actorBuckets])for(const [id,b] of table)if(now()-b.time>600000)table.delete(id);}
   }, 25);
   timer.unref();
-  async function body(request,maximum) {
+  async function body(request,maximum,path) {
     let size = 0; const chunks = [];
     try{
     for await (const chunk of request) { requireRequest(size+chunk.length<=maximum,'Request too large',413);requireRequest(bodyBytes+chunk.length<=limits.bodyBytes,'Request memory budget exceeded',429);size+=chunk.length;bodyBytes+=chunk.length;chunks.push(chunk); }
     let value;
-    try { value = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { throw new RequestError('Invalid JSON'); }
+    try { value = core.parsePacket(Buffer.concat(chunks).toString('utf8'),path); } catch { throw new RequestError('Invalid JSON packet'); }
     requireRequest(plain(value), 'Expected JSON object'); return value;
     }finally{bodyBytes-=size;}
   }
@@ -137,6 +127,7 @@ function createRelay({ roundMs = 1000, idleMs = 30000, now = Date.now, certifica
       requireRequest(request.headers['content-type']?.split(';')[0] === 'application/json', 'Use application/json', 415);
       const path = new URL(request.url, 'http://localhost').pathname;
       requireRequest(paths.has(path),'Unknown endpoint',404);
+      requireRequest(request.headers['content-type']?.split(';')[0].trim().toLowerCase()==='application/json','Expected JSON',415);
       const maximum=bodyLimit(path);requireRequest(!request.headers['content-length']||Number(request.headers['content-length'])<=maximum,'Request too large',413);
       requireRequest(inFlight<limits.concurrentRequests,'Relay busy; retry shortly',429);
       if(path==='/create'&&createToken)requireRequest(validToken(request.headers['x-kt-create-key'])&&timingSafeEqual(Buffer.from(request.headers['x-kt-create-key']),Buffer.from(createToken)),'Only the relay owner can create rooms',403);
@@ -150,7 +141,7 @@ function createRelay({ roundMs = 1000, idleMs = 30000, now = Date.now, certifica
         requireRequest([...rooms.values()].some(r=>[...r.players.values()].some(p=>p.hash===actor)),'Invalid credentials',401);
         requireRequest((actorRequests.get(actor)||0)<4,'Player has too many requests in progress',429);limited('actor:'+actor,80,20);actorRequests.set(actor,(actorRequests.get(actor)||0)+1);
       }
-      inFlight++;counted=true;const data = await body(request,maximum);
+      inFlight++;counted=true;const data = await body(request,maximum,path);
       requireRequest(data.version === VERSION, 'Incompatible Kinks Together protocol');
       let result;
       if (path === '/direct') {
@@ -163,7 +154,7 @@ function createRelay({ roundMs = 1000, idleMs = 30000, now = Date.now, certifica
         const found=rooms.get(data.room);requireRequest(found,'Room is closed or does not exist',404);
         requireRequest(typeof data.password==='string' && data.password.length<=128 && timingSafeEqual(await passwordHash(data.password,found.salt),found.password),'Wrong room password',401);
         requireRequest(rooms.get(found.id)===found,'Room is closed',404);
-        result=data.modHash!==undefined?await requestMod(found,data.modHash,data.offset):{campaignId:found.campaignId,mods:found.mods};
+        result={campaignId:found.campaignId,mods:found.mods};
       } else if (path === '/create') {
         requireRequest(rooms.size < limits.maxRooms, 'Relay is full', 503);
         requireRequest(validToken(data.token) && validName(data.name), 'Invalid identity');
@@ -218,17 +209,6 @@ function createRelay({ roundMs = 1000, idleMs = 30000, now = Date.now, certifica
           const token = request.headers.authorization?.replace(/^Bearer /, '');
           const player = authenticate(room, token);
           switch (path) {
-            case '/mods/send': {
-              requireRequest(player.id===1,'Only the host can share mods',403);
-              const transfer=room.transfer;
-              requireRequest(transfer&&data.id===transfer.info.id,'Download expired',409);
-              if(data.denied===true)transfer.finish({denied:true});
-              else{
-                requireRequest(typeof data.chunk==='string'&&data.chunk.length===4*Math.ceil(transfer.info.length/3)&&Buffer.from(data.chunk,'base64').length===transfer.info.length,'Invalid mod chunk');
-                transfer.finish({chunk:data.chunk});
-              }
-              result={};break;
-            }
             case '/clock': {
               requireRequest(player.id===1,'Only the host can set turn speed',403);
               const ms=turnInterval(data.turnMs);
@@ -242,7 +222,7 @@ function createRelay({ roundMs = 1000, idleMs = 30000, now = Date.now, certifica
             case '/poll':
               finishRound(room);
               result = { round: room.round, revision: room.revision, rosterRevision: room.rosterRevision, snapshotRevision: room.snapshotRevision, players: roster(room), ready: [...room.pending.keys()], resolving: !!room.batch, sequence: player.sequence, settings:room.settings, appearances:room.appearances, cosmetics:player.id===1?room.cosmetics:undefined };
-              if (player.id === 1) { result.modRequest=room.transfer?.info; result.batch = room.batch; result.identities=[...room.players.values()].map(({id,name,profileId,hash})=>({id,name,profileId,hash})); }
+              if (player.id === 1) { result.batch = room.batch; result.identities=[...room.players.values()].map(({id,name,profileId,hash})=>({id,name,profileId,hash})); }
               else if (room.snapshot && data.snapshotRevision !== room.snapshotRevision && room.snapshot.characters[String(player.id)] && (!room.snapshot.mapRefs || room.snapshot.party.some(p=>p.id===player.id&&p.connected&&room.maps.has(room.snapshot.mapRefs[p.mapId])))) {
                 result.view = { world: room.snapshot.mapRefs ? room.maps.get(room.snapshot.mapRefs[room.snapshot.party.find(p=>p.id===player.id)?.mapId])?.world : room.snapshot.world, character: room.snapshot.characters[String(player.id)], party: room.snapshot.party, interactions: room.snapshot.interactionViews?.[String(player.id)], presentation: room.snapshot.presentations?.[String(player.id)], cosmetic:room.snapshot.cosmetics?.[String(player.id)], mapId:room.snapshot.party.find(p=>p.id===player.id)?.mapId, settings:room.settings };
               }

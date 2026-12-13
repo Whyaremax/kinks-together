@@ -20,7 +20,7 @@ the host patch replaces resources/app/package.json. back up that file before ins
 
 menus, gameplay, saves and networking client run in the normal mod zip. the host patch runs code in electron to manage the relay, list local addresses and separate local game profiles. other mods in the game window can access the relay controls. the network prompt asks before opening a listener outside this computer.
 
-the mod can copy invites and offer manual downloads of missing mods. only share mods you have permission to share.
+the mod can copy invites and compare mod lists. it doesn't send or download mod zips. get missing mods separately from a trusted source. update both the host package and guest zip.
 
 ## building
 

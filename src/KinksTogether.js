@@ -9,6 +9,47 @@
   const inputTypes = new Set(('move movestairs setMoveDirection docapture doaggro dospecial doattack tick tryCastSpell offhandswitch lock struggle struggleCurse curseUnlock toggleSpell consumable quickRestraint switchWeapon unequipWeapon dress drop buffclick inventoryAction equipRestraintGeneric equip tryOrgasm tryPlay sleep noise crouch pick pickup swipe scan hack unlock commandunlock closeDoor interact shrineBuy shrineUse shrineQuest shrineDevote shrinePray shrineDrink shrineBottle safeword renamenpc defeat lose orb perkorb heart champion aid rescue penance spellChoice itemChoice spellRemove spellCastFromBook focusControlToggle upcast upcastcancel select selectOnly cancelParty onMe spellLearn ghostNegotiate tabletInteract foodInteract chargerInteract dialogue recycleBuild recycle tightenNPCRestraint changeAutorelease talk releaseNPC removeGuest ransomNPC freeNPCRestraint autoprune addNPCRestraint').split(' '));
   function ensure(ok, message) { if (!ok) throw new Error(message); }
   function plain(value) { return value !== null && typeof value === 'object' && !Array.isArray(value); }
+  // Network data stays JSON. Unknown envelope fields never reach game code.
+  const routes = new Map(Object.entries({
+    '/create':['mods token name password campaignId profileId identities settings','room campaignId settings playerId round players'],
+    '/join':['token profileId name password','campaignId settings playerId round players'],
+    '/direct':['','room campaignId'], '/campaign':['password','campaignId mods'],
+    '/poll':['snapshotRevision','round revision rosterRevision snapshotRevision players ready resolving sequence settings appearances cosmetics batch identities view'],
+    '/input':['round sequence input','queued round'],
+    '/snapshot':['snapshot round purpose rosterRevision','round snapshotRevision resolving'],
+    '/map':['hash world','hash'], '/map/reset':['',''],
+    '/asset':['hash png','hash'], '/asset/get':['hash','hash png'], '/asset/reset':['',''],
+    '/appearance':['appearance cosmetic',''], '/appearance/restore':['appearances',''],
+    '/clock':['turnMs','settings'], '/leave':['','left']
+  }));
+  function parsePacket(text,path,reply=false){
+    const route=routes.get(path);
+    ensure(route && typeof text==='string','Unknown packet');
+    const packet=JSON.parse(text);
+    ensure(plain(packet),'Expected packet object');
+    if(reply)ensure(typeof packet.ok==='boolean','Invalid reply');
+    const fields=reply?(packet.ok?'ok '+route[1]:'ok error code'):'version room gameVersion '+route[0];
+    const allowed=new Set(fields.trim().split(' '));
+    for(const key of Object.keys(packet))ensure(allowed.has(key),'Unexpected packet field');
+    let nodes=0;
+    function visit(v,depth){
+      ensure(depth<=384 && ++nodes<=8000000,'Packet too complex');
+      if(typeof v==='number')ensure(Number.isFinite(v),'Invalid packet number');
+      if(!v||typeof v!=='object')return;
+      if(Array.isArray(v)){for(const child of v)visit(child,depth+1);return;}
+      for(const key of Object.keys(v)){
+        ensure(!forbidden.has(key),'Unsafe packet property');
+        visit(v[key],depth+1);
+      }
+    }
+    visit(packet,0);
+    if(reply&&!packet.ok)ensure(typeof packet.error==='string','Invalid error response');
+    if(reply&&packet.ok&&path==='/poll'){
+      ensure(Number.isSafeInteger(packet.round)&&packet.round>=0&&Array.isArray(packet.players),'Invalid party update');
+      if(packet.view!=null)ensure(plain(packet.view)&&Array.isArray(packet.view.party)&&Array.isArray(packet.view.world)&&Array.isArray(packet.view.character),'Invalid party view');
+    }
+    return packet;
+  }
   // Tagged arrays preserve Map/Set/undefined without interpreting user object keys
   // as type tags. No executable values or source code cross the connection.
   function pack(value, seen = new Set(), depth = 0, path = '$',budget={nodes:0}) {
@@ -174,7 +215,7 @@
     if(value.defaultDress!==undefined)ensure(Array.isArray(value.defaultDress)&&value.defaultDress.length<=512,'Invalid default dress');
     return value;
   }
-  const api = { VERSION, MAX_ACTIVE, MAX_CHARACTERS, MAX_ARRAY_LENGTH, ensure, plain, pack, unpack, clone, validateInput, prepareInput, validateCosmetic, validateInteraction, inputTypes, tradeTypes, entityInputs };
+  const api = { parsePacket, VERSION, MAX_ACTIVE, MAX_CHARACTERS, MAX_ARRAY_LENGTH, ensure, plain, pack, unpack, clone, validateInput, prepareInput, validateCosmetic, validateInteraction, inputTypes, tradeTypes, entityInputs };
   root.KinksTogetherCore = api;
 })(globalThis);
 
@@ -449,7 +490,8 @@
     load(key) {
       core.ensure(this.maps.has(key),'Missing party map');
       if(this.current===key && this.read('KDMapData')===this.maps.get(key).KDMapData)return;
-      for(const [name,value] of Object.entries(this.maps.get(key)))this.write(name,value);
+      const state=this.maps.get(key);
+      for(const name of names)if(Object.hasOwn(state,name))this.write(name,state[name]);
       for(const name of cacheNames)this.write(name,name==='KinkyDungeonTargetTile'?null:name==='KinkyDungeonTargetTileLocation'?'':new Map());
       this.current=key;this.store();for(const enemy of this.read('KDMapData').Entities||[])this.read('KDUnPackEnemy')?.(enemy);this.a.refresh();
     }
@@ -1531,6 +1573,7 @@
   // These names are fixed source bindings, never strings received from a peer.
   // Global lexical bindings in the stock bundle are not window properties.
   function binding(name, required = false) {
+    if(typeof name!=='string'||!/^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(name))throw Error('Invalid game binding');
     try {
       const get = new Function('return ' + name + ';'); get();
       return { get, set: new Function('value', name + ' = value;') };
@@ -2493,7 +2536,8 @@
   const { StockAdapter } = root.KinksTogetherAdapter;
   let session = null, adapter = null, pollTimer = null, busy = false, queued = false, pendingSave = null, connecting = false, pendingPublication = null;
   let pendingInput=null,pollFlight=null,leaving=false,leaveFlight=null;
-  const read=name=>{try{return new Function('return '+name)();}catch{return undefined;}},write=(name,value)=>{try{new Function('value',name+'=value')(value);}catch{}};
+  const identifier=name=>typeof name==='string'&&/^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(name);
+  const read=name=>{if(!identifier(name))return;try{return new Function('return '+name)();}catch{return undefined;}},write=(name,value)=>{if(!identifier(name))return;try{new Function('value',name+'=value')(value);}catch{}};
   let saveError=null,inputError=null;
   let embeddedRelay=null,localStarting=false,menus=null;
   let externalCreateToken='';
@@ -2541,7 +2585,8 @@
     }); } catch(error) { error.transportFailure=true;throw error; }
     if(response.status>=500||response.status===429){const error=new Error('Relay temporarily unavailable (HTTP '+response.status+')');error.transportFailure=true;throw error;}
     let result;
-    try { result = await response.json(); }
+    try { ensure(response.headers.get('content-type')?.split(';')[0].trim().toLowerCase()==='application/json','Expected relay JSON');
+      result = root.KinksTogetherCore.parsePacket(await response.text(),path,true); }
     catch(error){if(['TypeError','AbortError','TimeoutError'].includes(error.name))error.transportFailure=true;throw error;}
     if (!result.ok) { const error = new Error(result.error || 'Relay request failed'); error.code = result.code; throw error; } return result;
   }
@@ -2572,20 +2617,19 @@
     connecting = true;
     try { return await connectCore(host,{direct,hostIP,beforeJoin}); } finally { connecting = false; }
   }
-  const modChunk=2*1024*1024,modLimit=128*1024*1024;
   const archiveName=name=>typeof name==='string'&&name.length<=200&&/^[^\\/:*?"<>|\x00-\x1f]+\.zip$/i.test(name);
   async function archiveHash(blob){
     return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await blob.arrayBuffer())),x=>x.toString(16).padStart(2,'0')).join('');
   }
   async function localMods(){
-    const files=new Map(),mods=[];
+    const mods=[];
     for(const entry of read('KDModLoadOrder')||[]){
       const file=entry.mod,name=file?.name||entry.name;
       if(!archiveName(name)||!file?.size||typeof file.arrayBuffer!=='function')continue;
       const hash=await archiveHash(file);
-      mods.push({name,hash,size:file.size});files.set(hash,file);
+      mods.push({name,hash,size:file.size});
     }
-    return {mods,files};
+    return {mods};
   }
   function differences(host,local){
     ensure(Array.isArray(host)&&host.length<=256&&host.every(m=>m&&archiveName(m.name)&&/^[a-f0-9]{64}$/.test(m.hash)&&Number.isSafeInteger(m.size)&&m.size>0),'Invalid host mod list');
@@ -2593,14 +2637,13 @@
     const extra=local.filter(m=>!host.some(x=>x.hash===m.hash));
     return {missing,extra,changed:host.length!==local.length||host.some((m,i)=>local[i]?.hash!==m.hash)};
   }
-  function modDialog(title,message,choices,owner){
+  function modDialog(title,message,choices){
     return new Promise(resolve=>{
       const d=document.createElement('dialog');
       d.style.cssText='background:#25242b;color:#fff;border:1px solid #aa9470;padding:22px;max-width:min(580px,85vw);max-height:85vh;font:17px monospace;white-space:pre-wrap;overflow:auto;overflow-wrap:anywhere';
       const h=document.createElement('strong');h.textContent=title;d.append(h);
       const p=document.createElement('p');p.textContent=message;d.append(p);
-      const finish=value=>{if(owner){delete owner.cancelModDialog;delete owner.modProgress;}d.close();d.remove();resolve(value);};
-      if(owner){owner.cancelModDialog=()=>finish('leave');owner.modProgress=text=>{p.textContent=text;};}
+      const finish=value=>{d.close();d.remove();resolve(value);};
       d.oncancel=e=>{e.preventDefault();finish('leave');};
       for(const [value,label,disabled] of choices){
         const b=document.createElement('button');b.textContent=label;b.disabled=!!disabled;b.type='button';
@@ -2612,51 +2655,6 @@
       document.body.append(d);d.showModal();d.querySelector('button:not(:disabled)')?.focus();
     });
   }
-  async function shareMod(current,info){
-    if(current.sharing||current.lastTransfer===info.id||session!==current)return;
-    current.sharing=true;
-    try{
-      const file=current.archives?.get(info.hash);
-      const valid=file&&file.size<=modLimit&&Number.isInteger(info.offset)&&info.offset>=0&&info.offset<file.size&&info.offset%modChunk===0&&info.length===Math.min(modChunk,file.size-info.offset);
-      if(valid&&!current.permissions.has(info.hash)){
-        const answer=await modDialog('Share mod with this room?',file.name+'\n\nA player wants to download this ZIP. Allow anyone with access to this room to download it until you stop hosting? Only share mods you have permission to redistribute.',[['leave','Decline'],['allow','Share this ZIP']],current);
-        current.permissions.set(info.hash,answer==='allow');
-      }
-      if(session!==current)return;
-      const data={id:info.id,denied:true};
-      if(valid&&current.permissions.get(info.hash)){
-        const bytes=new Uint8Array(await file.slice(info.offset,info.offset+info.length).arrayBuffer());
-        let raw='';for(let i=0;i<bytes.length;i+=16384)raw+=String.fromCharCode(...bytes.subarray(i,i+16384));
-        data.chunk=btoa(raw);data.denied=false;
-      }
-      await request('/mods/send',data,current);current.lastTransfer=info.id;
-    }finally{current.sharing=false;}
-  }
-  async function downloadMod(mod,target,password,progress,signal){
-    ensure(mod.size<=modLimit,'ZIP exceeds the 128 MiB download limit');
-    const parts=[];
-    for(let offset=0;offset<mod.size;offset+=modChunk){
-      let reply;
-      for(let tries=0;tries<12;tries++){
-        signal?.throwIfAborted();progress(offset);
-        reply=await request('/campaign',{password,modHash:mod.hash,offset},target);
-        signal?.throwIfAborted();
-        if(!reply.waiting)break;
-      }
-      ensure(!reply.waiting,'Host did not respond');ensure(!reply.denied,'Host declined to share this ZIP');
-      const length=Math.min(modChunk,mod.size-offset);
-      ensure(typeof reply.chunk==='string'&&reply.chunk.length===4*Math.ceil(length/3),'Incomplete download');
-      const raw=atob(reply.chunk);ensure(raw.length===length,'Incomplete download');
-      const bytes=new Uint8Array(length);for(let i=0;i<length;i++)bytes[i]=raw.charCodeAt(i);
-      parts.push(bytes);
-      if(offset+length<mod.size)await new Promise(done=>setTimeout(done,510));
-    }
-    const blob=new Blob(parts,{type:'application/zip'});
-    ensure(await archiveHash(blob)===mod.hash,'Mod checksum mismatch');
-    const magic=new Uint8Array(await blob.slice(0,4).arrayBuffer());
-    ensure(magic.join(',')==='80,75,3,4','Invalid ZIP header');
-    return blob;
-  }
   async function checkMods(target,password,host){
     if(!host)return;
     const {mods}=await localMods(),{missing,extra,changed}=differences(host,mods);
@@ -2665,31 +2663,9 @@
     if(missing.length)labels.push('Missing or different on your side\n'+missing.map(m=>m.name).join('\n'));
     if(extra.length)labels.push('Only on your side or different\n'+extra.map(m=>m.name).join('\n'));
     if(!missing.length&&!extra.length)labels.push('The mod load order differs.');
-    const pending=missing.filter(m=>m.size<=modLimit);
-    let note=missing.some(m=>m.size>modLimit)?'ZIPs above 128 MiB need manual installation.':'';
-    for(;;){
-      const action=await modDialog('Mod mismatch',[...labels,'Some items may be hidden. Missing scripts or assets can break gameplay. Only install ZIPs from hosts you trust.',note].filter(Boolean).join('\n\n'),
-        [['leave','Leave immediately'],['download','Download mod from host',!pending.length],['accept','Accept missing assets and join']]);
-      if(action==='accept')return;
-      if(action!=='download')throw Error('Left before joining');
-      const selected=await modDialog('Choose a ZIP','Save it, review it and install it before rejoining. Downloads do not run automatically.',
-        [['leave','Back'],...pending.map(m=>[m,m.name+' ('+(m.size/1048576).toFixed(1)+' MiB)'])]);
-      if(selected==='leave')continue;
-      const ctl=new AbortController(),owner={};
-      const dialog=modDialog('Downloading '+selected.name,'Waiting for host approval…',[['leave','Leave immediately']],owner);
-      try{
-        const job=downloadMod(selected,target,password,offset=>{
-          if(offset)owner.modProgress('Downloading · '+Math.floor(100*offset/selected.size)+'%');
-        },ctl.signal);
-        const blob=await Promise.race([job,dialog.then(()=>null)]);
-        if(!blob){ctl.abort();throw Error('Left before joining');}
-        const link=document.createElement('a');link.href=URL.createObjectURL(blob);link.download=selected.name;
-        document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(link.href),60000);
-        pending.splice(pending.indexOf(selected),1);
-        note='Download requested for '+selected.name+'. Check Downloads, then leave and install it before rejoining.';
-      }catch(e){if(ctl.signal.aborted)throw e;note='Download failed. '+e.message;}
-      finally{owner.cancelModDialog?.();}
-    }
+    const action=await modDialog('Mod mismatch',[...labels,'Get missing mods from a trusted source before rejoining.'].join('\n\n'),
+      [['leave','Leave immediately'],['accept','Accept missing assets and join']]);
+    if(action!=='accept')throw Error('Left before joining');
   }
   async function connectCore(host,{direct,hostIP,beforeJoin}) {
     const mine = ++generation;
@@ -2721,7 +2697,7 @@
       target.settings={individualMovement:individualMovement.checked,...savedSettings,
         turnMs:selectedTurnMs??(turnRates.includes(savedSettings?.turnMs)?savedSettings.turnMs:1000)};
       target.identities=loaded?.identities||startingSnapshot?.party?.map(p=>({id:p.id,name:p.name}))||[];
-      const {mods,files}=await localMods();target.archives=files;target.permissions=new Map();
+      const {mods}=await localMods();
       await saves.begin(!!loaded);
       const result = await request('/create', { mods, token: target.token, name: target.name, password: roomPassword, gameVersion: a.version, campaignId:target.campaignId, profileId:target.profileId, identities:target.identities, settings:target.settings }, target);
       target.settings=result.settings||target.settings;
@@ -2861,7 +2837,6 @@
         throw error;
       }
       if (session !== current) return;
-      if(current.host&&result.modRequest)void shareMod(current,result.modRequest).catch(()=>{});
       await reconcileInput(result,current);if(session!==current)return;
       if(result.identities)current.identities=result.identities;
       if(result.settings&&!changingSpeed)current.settings=adapter.settings={...result.settings};
@@ -2925,7 +2900,6 @@
     if(session?.host){try{await saveParty();}catch(error){saveError=error.message;throw new Error('Party save failed; retry Save party before leaving: '+error.message);}}
     generation++; clearInterval(pollTimer); pollTimer = null;
     const old = session; session = null;pendingPublication=null;pendingInput=null;
-    old?.cancelModDialog?.();
     partyMenu.reset();
     teammate.reset();
     if (old) try { await request('/leave', {}, old); } catch { /* Local cleanup still runs. */ }

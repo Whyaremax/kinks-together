@@ -74,10 +74,10 @@ test('timed idle advances both players once and the shared floor only once',()=>
 
 function modClient(context={}){
   const src=require('node:fs').readFileSync(path.join(__dirname,'KinksTogether.js'),'utf8');
-  const code=src.slice(src.indexOf('  const modChunk='),src.indexOf('  async function connectCore'));
+  const code=src.slice(src.indexOf('  const archiveName='),src.indexOf('  async function connectCore'));
   const filter=src.slice(src.indexOf('    filterGuestItems('),src.indexOf('    fromWire(wire)'));
   const env={ensure:assert.ok,crypto:require('node:crypto').webcrypto,...context};
-  return Function(...Object.keys(env),code+'\nreturn {localMods,differences,downloadMod,checkMods,shareMod,'+filter+'};')(...Object.values(env));
+  return Function(...Object.keys(env),code+'\nreturn {localMods,differences,checkMods,'+filter+'};')(...Object.values(env));
 }
 test('missing definitions stay out of the guest HUD without changing the host inventory',()=>{
   const host=new Map([['consumable',new Map([['keep',{name:'known'}],['hide',{name:'modPotion'}]])]]);
@@ -98,9 +98,9 @@ test('mismatch compares content and order and never accepts paths or a bad diges
   assert.equal(client.differences([mod],[other]).missing.length,1);
   assert.equal(client.differences([mod,other],[other,mod]).changed,true);
   assert.throws(()=>client.differences([{...mod,name:'../bad.zip'}],[]));
-  await assert.rejects(client.downloadMod(mod,{},'',()=>{}),/checksum/);
+  assert.throws(()=>client.differences([{...mod,hash:'invalid'}],[]));
 });
-test('mismatch prompt offers all three paths and only accept joins',async()=>{
+test('mismatch prompt offers leave or accept and only accept joins',async()=>{
   const clicks=[],screens=[];
   const document={body:{append(){}},createElement:tag=>({
     tag,children:[],style:{},append(x){this.children.push(x);},close(){},remove(){},addEventListener(){},querySelector(){return null;},
@@ -114,39 +114,10 @@ test('mismatch prompt offers all three paths and only accept joins',async()=>{
   const mods=[{name:'host.zip',size:15,hash:secret()}];
   await client.checkMods({},'',[]);assert.equal(screens.length,0);
   clicks.push(0);await assert.rejects(client.checkMods({},'',mods),/Left before/);
-  assert.deepEqual(screens[0],['Leave immediately','Download mod from host','Accept missing assets and join']);
-  clicks.push(1,0,2);await client.checkMods({},'',mods);
-  assert.match(screens[2][1],/host\.zip/);assert.equal(clicks.length,0);
+  assert.deepEqual(screens[0],['Leave immediately','Accept missing assets and join']);
+  clicks.push(1);await client.checkMods({},'',mods);
+  assert.equal(clicks.length,0);
 });
-test('password protected ZIP transfer before joining with a real relay and host approval',async t=>{
-  const relay=await start(t,{});
-  const bytes=Buffer.concat([Buffer.from([80,75,3,4]),randomBytes(2097160)]);
-  const file=new Blob([bytes]);file.name='Example.zip';
-  const {mods,files}=await modClient({read:()=>[{mod:file}]}).localMods();
-  const token=secret(),password='testing-only',auth={authorization:'Bearer '+token};
-  const {room}=await request(relay,'/create',{name:'Host',token,password,mods},{'x-kt-create-key':relay.createToken});
-  assert.deepEqual((await request(relay,'/campaign',{room,password})).mods,mods);
-  await request(relay,'/campaign',{room,password:'wrong',modHash:mods[0].hash,offset:0},{},401);
-  await request(relay,'/campaign',{room,password,modHash:secret(),offset:0},{},400);
-  const session={permissions:new Map(),archives:files};
-  const host=modClient({session,request:(url,data)=>request(relay,url,{...data,room},auth)});
-  const client=modClient({request:async(url,data)=>{
-    const response=request(relay,url,{...data,room});
-    for(let i=0;i<60;i++){
-      const poll=await request(relay,'/poll',{room},auth);
-      assert.equal(poll.players.length,1);
-      if(poll.modRequest){await host.shareMod(session,poll.modRequest);return response;}
-      await new Promise(resolve=>setTimeout(resolve,30));
-    }
-    throw Error('Host did not receive request');
-  }});
-  session.permissions.set(mods[0].hash,false);
-  await assert.rejects(client.downloadMod(mods[0],{},password,()=>{}),/declined/);
-  session.permissions.set(mods[0].hash,true);
-  const saved=await client.downloadMod(mods[0],{},password,()=>{});
-  assert.ok(bytes.equals(Buffer.from(await saved.arrayBuffer())));
-});
-
 async function start(t, options) {
   const relay=createRelay(options);
   await new Promise((resolve,reject)=>{
@@ -273,4 +244,23 @@ test('pickup accepts only a tile and the embedded client uses the shipping core'
   for(const data of [{x:1},{x:1,y:-1},{x:0.2,y:3},{...tile,item:'PotionMana'}])
     assert.throws(()=>core.validateInput({type:'pickup',data}));
   assert.doesNotThrow(()=>core.prepareInput('ktInteract',{op:'carry',targetId:9}));
+});
+
+test('packet shapes reject non-JSON, wrong routes and unexpected data on both ends',()=>{
+  const {parsePacket}=require('./core.js');
+  assert.throws(()=>parsePacket('not json','/poll'));
+  assert.throws(()=>parsePacket('[]','/poll'));
+  assert.throws(()=>parsePacket('{"version":1,"unknown":true}','/poll'));
+  assert.throws(()=>parsePacket('{"ok":true,"extra":true}','/leave',true));
+  assert.throws(()=>parsePacket('{"ok":true,"players":[],"round":0,"view":{}}','/poll',true));
+  assert.throws(()=>parsePacket('{"input":{"constructor":null}}','/input'));
+  assert.throws(()=>parsePacket('{"round":1e999}','/input'));
+  assert.deepEqual(parsePacket('{"ok":true,"players":[],"round":0}','/poll',true),{ok:true,players:[],round:0});
+});
+test('relay accepts only JSON and offers no mod transfer routes',async t=>{
+  const relay=await start(t,{});
+  const reply=await fetch(relay.url+'/direct',{method:'POST',headers:{'content-type':'text/plain'},body:'{}'});
+  assert.equal(reply.status,415);
+  await request(relay,'/mods/send',{}, {},404);
+  await request(relay,'/campaign',{modHash:'unused'}, {},400);
 });

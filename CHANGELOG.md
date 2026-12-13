@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.20 - KD 5.5.14
+
+- check packet fields on both sides before passing data to the game
+- removed mod transfers. you still get the list of missing mods
+- update both the host and guest files
+
 ## 0.6.19 - KD 5.5.14
 
 - brought back host by ip. no separate server or installer

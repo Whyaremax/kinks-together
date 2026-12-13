@@ -9,6 +9,47 @@
   const inputTypes = new Set(('move movestairs setMoveDirection docapture doaggro dospecial doattack tick tryCastSpell offhandswitch lock struggle struggleCurse curseUnlock toggleSpell consumable quickRestraint switchWeapon unequipWeapon dress drop buffclick inventoryAction equipRestraintGeneric equip tryOrgasm tryPlay sleep noise crouch pick pickup swipe scan hack unlock commandunlock closeDoor interact shrineBuy shrineUse shrineQuest shrineDevote shrinePray shrineDrink shrineBottle safeword renamenpc defeat lose orb perkorb heart champion aid rescue penance spellChoice itemChoice spellRemove spellCastFromBook focusControlToggle upcast upcastcancel select selectOnly cancelParty onMe spellLearn ghostNegotiate tabletInteract foodInteract chargerInteract dialogue recycleBuild recycle tightenNPCRestraint changeAutorelease talk releaseNPC removeGuest ransomNPC freeNPCRestraint autoprune addNPCRestraint').split(' '));
   function ensure(ok, message) { if (!ok) throw new Error(message); }
   function plain(value) { return value !== null && typeof value === 'object' && !Array.isArray(value); }
+  // Network data stays JSON. Unknown envelope fields never reach game code.
+  const routes = new Map(Object.entries({
+    '/create':['mods token name password campaignId profileId identities settings','room campaignId settings playerId round players'],
+    '/join':['token profileId name password','campaignId settings playerId round players'],
+    '/direct':['','room campaignId'], '/campaign':['password','campaignId mods'],
+    '/poll':['snapshotRevision','round revision rosterRevision snapshotRevision players ready resolving sequence settings appearances cosmetics batch identities view'],
+    '/input':['round sequence input','queued round'],
+    '/snapshot':['snapshot round purpose rosterRevision','round snapshotRevision resolving'],
+    '/map':['hash world','hash'], '/map/reset':['',''],
+    '/asset':['hash png','hash'], '/asset/get':['hash','hash png'], '/asset/reset':['',''],
+    '/appearance':['appearance cosmetic',''], '/appearance/restore':['appearances',''],
+    '/clock':['turnMs','settings'], '/leave':['','left']
+  }));
+  function parsePacket(text,path,reply=false){
+    const route=routes.get(path);
+    ensure(route && typeof text==='string','Unknown packet');
+    const packet=JSON.parse(text);
+    ensure(plain(packet),'Expected packet object');
+    if(reply)ensure(typeof packet.ok==='boolean','Invalid reply');
+    const fields=reply?(packet.ok?'ok '+route[1]:'ok error code'):'version room gameVersion '+route[0];
+    const allowed=new Set(fields.trim().split(' '));
+    for(const key of Object.keys(packet))ensure(allowed.has(key),'Unexpected packet field');
+    let nodes=0;
+    function visit(v,depth){
+      ensure(depth<=384 && ++nodes<=8000000,'Packet too complex');
+      if(typeof v==='number')ensure(Number.isFinite(v),'Invalid packet number');
+      if(!v||typeof v!=='object')return;
+      if(Array.isArray(v)){for(const child of v)visit(child,depth+1);return;}
+      for(const key of Object.keys(v)){
+        ensure(!forbidden.has(key),'Unsafe packet property');
+        visit(v[key],depth+1);
+      }
+    }
+    visit(packet,0);
+    if(reply&&!packet.ok)ensure(typeof packet.error==='string','Invalid error response');
+    if(reply&&packet.ok&&path==='/poll'){
+      ensure(Number.isSafeInteger(packet.round)&&packet.round>=0&&Array.isArray(packet.players),'Invalid party update');
+      if(packet.view!=null)ensure(plain(packet.view)&&Array.isArray(packet.view.party)&&Array.isArray(packet.view.world)&&Array.isArray(packet.view.character),'Invalid party view');
+    }
+    return packet;
+  }
   // Tagged arrays preserve Map/Set/undefined without interpreting user object keys
   // as type tags. No executable values or source code cross the connection.
   function pack(value, seen = new Set(), depth = 0, path = '$',budget={nodes:0}) {
@@ -174,7 +215,7 @@
     if(value.defaultDress!==undefined)ensure(Array.isArray(value.defaultDress)&&value.defaultDress.length<=512,'Invalid default dress');
     return value;
   }
-  const api = { VERSION, MAX_ACTIVE, MAX_CHARACTERS, MAX_ARRAY_LENGTH, ensure, plain, pack, unpack, clone, validateInput, prepareInput, validateCosmetic, validateInteraction, inputTypes, tradeTypes, entityInputs };
+  const api = { parsePacket, VERSION, MAX_ACTIVE, MAX_CHARACTERS, MAX_ARRAY_LENGTH, ensure, plain, pack, unpack, clone, validateInput, prepareInput, validateCosmetic, validateInteraction, inputTypes, tradeTypes, entityInputs };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.KinksTogetherCore = api;
 })(globalThis);
