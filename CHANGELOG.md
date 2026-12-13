@@ -1,0 +1,9 @@
+# Changelog
+
+## 0.6.15 - KD 5.5.14
+
+- Added multiplayer for Kinky Dungeon 5.5.14. Up to 8 players. Host by IP or join a friend from the main menu
+- Removed the Party menu. Just click on the other player to give them stuff, help them out, guard or carry them. You can also drop stuff on the floor and have them pick it up
+- Added a [!] next to their name when they ask you for something. Click on them or right click yourself to answer
+- Fixed hosting with 2 games open on the same PC and a crash when returning to the menu
+- Tested with 2 clients on the same PC. Haven't tested on separate PCs yet
