@@ -10,3 +10,13 @@ with ZipFile(out,'w') as z:
 with ZipFile(out) as z:
  assert z.testzip() is None and len(z.namelist())==2
 print(out)
+host=p/'KinksTogether-Host.zip'
+with ZipFile(host,'w',compression=ZIP_DEFLATED) as z:
+ z.write(out,'Mods/KinksTogether.zip')
+ z.write(p/'src/host-package.json','resources/app/package.json')
+ for name in ('main.cjs','bridge.cjs','preload-fragment.cjs','relay.cjs','core.js'):
+  z.write(p/'src'/name,'resources/app/kt-host/'+name)
+ z.write(p/'LICENSE','resources/app/kt-host/LICENSE')
+with ZipFile(host) as z:
+ assert z.testzip() is None and z.read('Mods/KinksTogether.zip')==out.read_bytes()
+print(host)

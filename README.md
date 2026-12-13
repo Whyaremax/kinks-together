@@ -1,25 +1,27 @@
 # kinks together
 
-mod for kinky dungeon. adds multiplayer support
+mod for kinky dungeon 5.5.14. adds multiplayer support
 
-## usage
+## joining
 
 put [KinksTogether.zip](Mods/KinksTogether.zip) in Mods like any other mod. leave it zipped. enable auto load mods and restart kd.
 
-use a clean copy of kd 5.5.14 if you still have the old desktop integration installed. the zip doesn't undo those changes.
+click multiplayer, join game and enter your friend's ip.
 
-## multiplayer
+## hosting (system access)
 
-the game mod runs in kd. the server runs separately. only one person needs to run the server.
+close kd and extract [KinksTogether-Host.zip](KinksTogether-Host.zip) into the game folder. merge Mods and resources. this includes the same mod zip. no installer or separate server.
 
-with node.js 22 installed, run `node src/server.cjs` from this repo for two games on the same computer. for a trusted lan, pass the server computer's lan address, e.g. `node src/server.cjs 192.168.1.25`. the server uses plain http on port 7788. keep it off the public internet.
+enable auto load mods. click multiplayer, host a world and choose Host by IP. confirm the network prompt. direct hosting listens on tcp 7788 and anyone who can reach the port can join. only use it on a trusted lan or vpn. advanced hosting also supports a password.
 
-host a world from multiplayer. enter the relay url (e.g. http://192.168.1.25:7788) and the hosting key printed by the server. keep the key private.
-
-your friend clicks join game and enters the same relay url, room code and room password. don't reuse a personal password.
-
-click on your friend to give them stuff or help them out. or just drop it on the floor and let them pick it up
+the host patch replaces resources/app/package.json. back up that file before installing. use stock kd or install rusted kinks first. if you have the old desktop integration, remove it with its original uninstaller first. to remove hosting, close kd, restore the original package.json and remove resources/app/kt-host. remove Mods/KinksTogether.zip to remove the mod.
 
 ## system access
 
-the mod uses kd's normal mod loader, game saves, browser storage and network requests to the relay. it can copy invites and offer manual downloads of missing mods. only share mods you have permission to share. the separate server listens for connections. no electron patch or desktop installer.
+menus, gameplay, saves and networking client run in the normal mod zip. the host patch runs code in electron to manage the relay, list local addresses and separate local game profiles. other mods in the game window can access the relay controls. the network prompt asks before opening a listener outside this computer.
+
+the mod can copy invites and offer manual downloads of missing mods. only share mods you have permission to share.
+
+## building
+
+run python build.py to create both archives. node --test src/*.test.cjs runs the tests.

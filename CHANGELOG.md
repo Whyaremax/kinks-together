@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.19 - KD 5.5.14
+
+- brought back host by ip. no separate server or installer
+- guests just need the mod zip
+- added a confirmation before opening a network port
+
 ## 0.6.18 - KD 5.5.14
 
 - install it like any other mod zip

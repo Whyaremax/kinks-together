@@ -2423,7 +2423,7 @@
       const button=(label,call)=>{const b=root.document.createElement('button');b.textContent=label;Object.assign(b.style,{margin:'8px 8px 0 0',font:'inherit',padding:'8px 16px',background:'#242a36',color:'#eee',border:'1px solid #e9b84b'});b.onclick=call;box.append(b);return b;};
       return {overlay,box,field,button};
     }
-    joinDialog(advanced=true){
+    joinDialog(advanced=false){
       const f=this.form('Join game');if(!f)return;
       if(!advanced) {
         const ip=f.field('Host IP',this.lastHostIP||'');
@@ -2459,7 +2459,6 @@
         ip.focus();
         return;
       }
-      f.button('Direct IP (legacy hosts)',()=>{f.overlay.remove();this.joinDialog(false);});
       const name=f.field('Your name',this.name.value),address=f.field('Server address',this.address.value),room=f.field('Room code',this.room.value),password=f.field('Room password',this.password.value,'password');
       const error=root.document.createElement('p');error.style.color='#ffc5ad';f.box.append(error);
       const join=f.button('Join game',async()=>{
@@ -2496,7 +2495,7 @@
   let pendingInput=null,pollFlight=null,leaving=false,leaveFlight=null;
   const read=name=>{try{return new Function('return '+name)();}catch{return undefined;}},write=(name,value)=>{try{new Function('value',name+'=value')(value);}catch{}};
   let saveError=null,inputError=null;
-  let menus=null;
+  let embeddedRelay=null,localStarting=false,menus=null;
   let externalCreateToken='';
   const saves=new root.KinksTogetherSaves.HostSaves(read,write,error=>{saveError=error.message;show('Party save failed: '+error.message);});saves.onSaved=()=>{saveError=null;};saves.install();
   const soloSend=read('KDSendInput');if(soloSend)write('KDSendInput',(...args)=>{if(saves.loaded&&!session){show('Open Menu, Multiplayer, then Host this world to resume.');return '';}return soloSend(...args);});
@@ -2715,7 +2714,7 @@
     const loaded=host?saves.loaded:null;
     const startingSnapshot=loaded?.snapshot||pendingSave;
     if (host) {
-      target.createToken=externalCreateToken;
+      target.createToken=embeddedRelay?.createToken||externalCreateToken;
       target.campaignId=loaded?.campaignId||root.KinksTogetherProfile.secret();
       target.token=await profile.token(target.campaignId);target.room='creating';stash(target);
       const savedSettings=loaded?.settings||startingSnapshot?.settings;
@@ -2937,6 +2936,7 @@
       adapter.players.set([adapter.personal.KinkyDungeonPlayerEntity.get()]);
     }
     if(old?.host)saves.end();
+    if(embeddedRelay){await root.kinksTogetherDesktop.stop();embeddedRelay=null;}
     adapter = null; solo = null; queued = false; show('Disconnected. Solo state restored.');menus?.onLeave();
   }
   function download() {
@@ -2960,8 +2960,21 @@
       upload.value='';
     }
   };
+  async function hostLocal(options={port:7788,localOnly:false}){
+    ensure(root.kinksTogetherDesktop,'Install the desktop relay integration to host automatically');
+    ensure(!localStarting&&!connecting&&!session,'A party is already active or starting');prepare();
+    const direct=options.directJoin===true;
+    ensure(direct||options.localOnly||password.value.length>=12,'Choose a room password with at least 12 characters');
+    localStarting=true;
+    try{
+      embeddedRelay=await root.kinksTogetherDesktop.start(options);address.value=embeddedRelay.url;
+      await connect(true,{direct});
+      partyMenu.close();
+    }catch(error){if(embeddedRelay){await root.kinksTogetherDesktop.stop().catch(()=>{});embeddedRelay=null;}throw error;}
+    finally{localStarting=false;}
+  }
   function hostDialog(){
-    ensure(!session&&!connecting,'Leave the current party first');prepare();
+    ensure(!session&&!connecting&&!localStarting,'Leave the current party first');prepare();
     if(document.getElementById('kt-host-dialog'))return;
     const overlay=element('div','',document.body);overlay.id='kt-host-dialog';
     Object.assign(overlay.style,{position:'fixed',inset:'0',zIndex:'2147483647',background:'#000a',display:'grid',placeItems:'center',color:'#eee',font:'16px sans-serif'});
@@ -2974,27 +2987,55 @@
     for(const ms of turnRates)element('option',speedLabel(ms),rate).value=String(ms);
     rate.value=String(turnRates.includes(savedRate)?savedRate:1000);
     element('p','Time keeps moving even if everyone waits or opens a menu.',box);
-    const settings=box;
-    element('p','Use a running Kinks Together relay. Share the room code and password with your party.',box);
+    const automatic=!!root.kinksTogetherDesktop;
+    const connectionError=element('p','',box);
+    connectionError.style.color='#ffc5ad';
+    connectionError.setAttribute('role','status');
+    if(automatic) {
+      element('p','Anyone who can reach your LAN or VPN address can join.',box);
+      const direct=button('Host by IP',async()=>{
+        direct.disabled=true;
+        connectionError.textContent='';
+        try {
+          selectedTurnMs=Number(rate.value);
+          await hostLocal({port:7788,localOnly:false,directJoin:true});
+          overlay.remove();
+        } catch(e) {
+          connectionError.textContent=e.message;
+        } finally {
+          direct.disabled=false;
+        }
+      },box);
+      direct.id='kt-host-direct';
+    }
+    const settings=automatic?element('details','',box):box;
+    if(automatic)element('summary','Advanced hosting',settings);
+    const mode=element('select','',settings);mode.id='kt-host-mode';mode.style.display='block';mode.style.margin='12px 0';
+    for(const [value,label,disabled] of [['local','Host on this computer',!automatic],['external','Use a dedicated server',false]]){const option=element('option',label,mode);option.value=value;option.disabled=disabled;}
+    mode.value=automatic?'local':'external';
+    if(!automatic)element('p','Hosting by IP requires the host package. Guests only need KinksTogether.zip.',settings);
     function input(label,id,value,type='text'){const row=element('label',label,settings);row.style.display='block';row.style.margin='10px 0';const node=element('input','',row);node.id=id;node.type=type;node.value=value;Object.assign(node.style,{display:'block',width:'100%',boxSizing:'border-box',font:'inherit',padding:'6px',background:'#242a36',color:'#eee',border:'1px solid #e9b84b'});return node;}
     const hostName=input('Your name','kt-host-name',name.value);
     const secret=input('Room password (12+ characters)','kt-host-password',password.value||root.KinksTogetherProfile.secret().slice(0,20));
     const relayAddress=input('Existing relay URL','kt-host-url',address.value);
     const createKey=input('Server hosting key (from the dedicated server)','kt-host-create-key',externalCreateToken,'password');
+    const port=input('Port (0 selects an available port)','kt-host-port','7788','number');port.min='0';port.max='65535';
+    const localRow=element('label','',settings),localOnly=element('input','',localRow);localOnly.type='checkbox';element('span',' This computer only',localRow);
     const movementRow=element('label','',settings),movement=element('input','',movementRow);movement.type='checkbox';movement.checked=individualMovement.checked;element('span',' Allow individual movement between floors',movementRow);movementRow.style.display='block';
+    const advanced=element('details','',settings);element('summary','Relay settings',advanced);advanced.append(port.parentElement,localRow);
+    const note=element('p','The relay runs while the host game stays open.',settings);
     const error=element('p','',settings);error.style.color='#ffc5ad';error.id='kt-host-error';
     const start=button('Host game',async()=>{
       start.disabled=true;error.textContent='';
       try{selectedTurnMs=Number(rate.value);name.value=hostName.value;password.value=secret.value;individualMovement.checked=movement.checked;
-        ensure(secret.value.length>=12,'Choose a room password with at least 12 characters');
-        ensure(createKey.value.trim(),'Enter the hosting key printed by the relay');
-        address.value=relayAddress.value;externalCreateToken=createKey.value.trim();await connect(true);partyMenu.open('Session');
+        if(mode.value==='local')await hostLocal({port:Number(port.value),localOnly:localOnly.checked});else{address.value=relayAddress.value;externalCreateToken=createKey.value.trim();await connect(true);partyMenu.open('Session');}
         overlay.remove();
       }catch(e){error.textContent=e.message;}finally{start.disabled=false;}
     },settings);start.id='kt-host-start';
-    button('Cancel',()=>{if(!start.disabled&&!connecting)overlay.remove();},box);
+    button('Cancel',()=>{if(!start.disabled&&!localStarting&&!connecting)overlay.remove();},box);
+    mode.onchange=()=>{const local=mode.value==='local';advanced.hidden=!local;relayAddress.parentElement.style.display=local?'none':'block';createKey.parentElement.style.display=local?'none':'block';note.hidden=!local;};mode.onchange();
     root.KinksTogetherMenu?.isolateControls(overlay,read,write);
-    for(const b of box.querySelectorAll('button'))Object.assign(b.style,{font:'inherit',padding:'8px 16px',background:'#242a36',color:'#eee',border:'1px solid #e9b84b'});hostName.focus();
+    for(const b of box.querySelectorAll('button'))Object.assign(b.style,{font:'inherit',padding:'8px 16px',background:'#242a36',color:'#eee',border:'1px solid #e9b84b'});(automatic?box.querySelector('#kt-host-direct'):hostName).focus();
   }
   const interact = data => submit('ktInteract',data);
   const helpMethods=[
@@ -3412,7 +3453,7 @@
           this.notify('Party saved in slot '+saves.slot);
         },!leaving);
         this.button('Export','Export party save',1436,315,294,download);
-        const endpoints=[session.url];
+        const endpoints=embeddedRelay?.addresses?.length ? embeddedRelay.addresses : [session.url];
         const choices=endpoints.map(url=>{
           const parsed=new URL(url);
           const address=session.direct?(parsed.port==='7788'?parsed.hostname:parsed.host):url;
@@ -3435,6 +3476,6 @@
   const partyMenu=new PartyMenu();
 
   root.addEventListener('beforeunload', () => { if (session) void fetch(session.url + '/leave', { method: 'POST', keepalive: true, headers: { 'content-type': 'application/json', authorization: 'Bearer ' + session.token }, body: JSON.stringify({ version: VERSION, room: session.room }) }); });
-  root.KinksTogether = { openHostDialog:hostDialog, host: (options={}) => {if(options.createKey!==undefined)externalCreateToken=String(options.createKey);return connect(true);}, join: () => connect(false), joinDirect: (hostIP,beforeJoin) => connect(false,{direct:true,hostIP,beforeJoin}), leave, wait: () => submit('tick', { delta: 1 }), interact, refreshAppearance:()=>adapter?.appearanceClient.update(true), saveParty, exportSave: download, get connected() { return !!session; }, get teammates() { return clone(adapter?.publicRoster || []); }, get inventory() { return session && initialized ? adapter.interactions.inventoryView(session.id) : []; }, get interactions() { return session && initialized ? adapter.interactions.view(session.id) : null; }, get diagnostics() { return {saveSlot:saves.slot,saveError,individualMovement:adapter?.settings.individualMovement,appearanceError:adapter?.appearanceClient?.error, playerId: session?.id, round: session?.round, initialized, paused, lastError, inputError }; } };
+  root.KinksTogether = { hostLocal, openHostDialog:hostDialog, host: (options={}) => {if(options.createKey!==undefined)externalCreateToken=String(options.createKey);return connect(true);}, join: () => connect(false), joinDirect: (hostIP,beforeJoin) => connect(false,{direct:true,hostIP,beforeJoin}), leave, wait: () => submit('tick', { delta: 1 }), interact, refreshAppearance:()=>adapter?.appearanceClient.update(true), saveParty, exportSave: download, get connected() { return !!session; }, get teammates() { return clone(adapter?.publicRoster || []); }, get inventory() { return session && initialized ? adapter.interactions.inventoryView(session.id) : []; }, get interactions() { return session && initialized ? adapter.interactions.view(session.id) : null; }, get diagnostics() { return {saveSlot:saves.slot,saveError,individualMovement:adapter?.settings.individualMovement,appearanceError:adapter?.appearanceClient?.error, playerId: session?.id, round: session?.round, initialized, paused, lastError, inputError }; } };
   if(root.KinksTogetherMenu){menus=new root.KinksTogetherMenu.GameMenu({read,write,api:root.KinksTogether,partyMenu,hostDialog,address,name,room,password,saves,onError:error=>{inputError=error.message;show(error.message);}});menus.install();root.KinksTogether.openMultiplayer=()=>menus.open();}
 })(globalThis);

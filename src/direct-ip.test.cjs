@@ -5,7 +5,7 @@ const {test}=require('node:test');
 const {pathToFileURL}=require('node:url');
 const path=require('node:path');
 const {createRelay}=require('./relay.cjs');
-
+const {install}=require('./bridge.cjs');
 const {VERSION}=require('./core.js');
 
 const secret=()=>randomBytes(32).toString('hex');
@@ -212,6 +212,30 @@ test('private relay keeps password-based discovery and join',async t=>{
   await request(relay,'/join',{...guest,password:''}, {},401);
   assert.equal((await request(relay,'/join',{...guest,password})).playerId,2);
 });
+test('desktop bridge passes the selected connection mode to each relay',async t=>{
+  const handlers=new Map();
+  const app={getAppPath:()=>__dirname,on(){}};
+  const ipcMain={handle:(route,callback)=>handlers.set(route,callback)};
+  const teardown=install({app,ipcMain,dialog:{showMessageBox:async()=>({response:0})}});
+  t.after(()=>teardown.stop(1));
+  const mainFrame={url:pathToFileURL(path.join(__dirname,'index.html')).href};
+  let throttled=true;
+  const sender={id:1,mainFrame,isDestroyed:()=>false,on(){},once(){},removeListener(){},
+    getBackgroundThrottling:()=>throttled,setBackgroundThrottling:value=>{throttled=value;}};
+  const event={sender,senderFrame:mainFrame};
+  const start=handlers.get('kt:relay:start');
+  await assert.rejects(start(event,{port:0,localOnly:false,directJoin:true}),/Hosting cancelled/);
+  assert.equal(await handlers.get('kt:relay:status')(event),null);
+  const relay=await start(event,{port:0,localOnly:true,directJoin:true});
+  assert.equal(throttled,false);
+  const host={name:'Host',password:'',token:secret()};
+  const room=(await request(relay,'/create',host,{'x-kt-create-key':relay.createToken})).room;
+  assert.equal((await request(relay,'/direct')).room,room);
+  await handlers.get('kt:relay:stop')(event);
+  assert.equal(throttled,true);
+  assert.equal(await handlers.get('kt:relay:status')(event),null);
+});
+
 test('online seats free up while saved identities stay distinct',async t=>{
   const relay=await start(t,{directJoin:true,limits:{maxRooms:1}});
   const key={'x-kt-create-key':relay.createToken};
