@@ -43,7 +43,7 @@ function pngDimensions(bytes) {
 class RequestError extends Error { constructor(message, status = 400, code) { super(message); this.status = status; this.code = code; } }
 function requireRequest(ok, message, status) { if (!ok) throw new RequestError(message, status); }
 
-function createRelay({ roundMs = 1000, idleMs = 30000, now = Date.now, certificate, key, requirePassword = false,directJoin = false,createToken=randomBytes(32).toString('hex'),limits:configuredLimits={} } = {}) {
+function createRelay({ transportKey, roundMs = 1000, idleMs = 30000, now = Date.now, certificate, key, requirePassword = false,directJoin = false,createToken=randomBytes(32).toString('hex'),limits:configuredLimits={} } = {}) {
   ensure(roundMs >= 50 && roundMs <= 60000 && idleMs >= 1000, 'Invalid relay timing');
   ensure(validToken(createToken),'Invalid room creation key');
   const limits={maxRooms:8,cacheBytes:128*1024*1024,bodyBytes:32*1024*1024,concurrentRequests:32,admissionBurst:32,admissionPerSecond:2,...configuredLimits};
@@ -65,7 +65,7 @@ function createRelay({ roundMs = 1000, idleMs = 30000, now = Date.now, certifica
   function discardRoom(room){cachedBytes-=room.mapBytes+room.assetBytes+room.snapshotBytes;rooms.delete(room.id);}
   function discardMap(room,hash){const map=room.maps.get(hash);if(map){room.mapBytes-=map.bytes;cachedBytes-=map.bytes;room.maps.delete(hash);}}
   const peers = room => [...room.players.values()].filter(p => p.connected);
-  function roster(room) { return [...room.players.values()].map(({ id, name, connected, profileId }) => ({ id, name, connected, ...(profileId ? {profileId} : {}) })); }
+  function roster(room) { return [...room.players.values()].map(({ id, name, connected }) => ({ id, name, connected })); }
   function collectAssets(room) {
     const used=new Set([...Object.values(room.appearances).flatMap(a=>[a.sprite,a.portrait]),...[...room.stagedAssets.values()].flatMap(s=>[...s])]);
     for(const [hash,png] of room.assets)if(!used.has(hash)){room.assetBytes-=png.length;cachedBytes-=png.length;room.assets.delete(hash);}
@@ -109,39 +109,85 @@ function createRelay({ roundMs = 1000, idleMs = 30000, now = Date.now, certifica
     if(now()>=nextCleanup){nextCleanup=now()+30000;for(const table of [buckets,actorBuckets])for(const [id,b] of table)if(now()-b.time>600000)table.delete(id);}
   }, 25);
   timer.unref();
-  async function body(request,maximum,path) {
+  const readers=new Map(),seen=new Map();
+  async function body(request,maximum,path,wire) {
     let size = 0; const chunks = [];
     try{
     for await (const chunk of request) { requireRequest(size+chunk.length<=maximum,'Request too large',413);requireRequest(bodyBytes+chunk.length<=limits.bodyBytes,'Request memory budget exceeded',429);size+=chunk.length;bodyBytes+=chunk.length;chunks.push(chunk); }
-    let value;
-    try { value = core.parsePacket(Buffer.concat(chunks).toString('utf8'),path); } catch { throw new RequestError('Invalid JSON packet'); }
-    requireRequest(plain(value), 'Expected JSON object'); return value;
+    const raw=Buffer.concat(chunks);
+    try{
+      if(!wire)return core.parsePacket(core.decodePacket(raw),path);
+      const plainText=await wire.open(raw,'request');
+      const split=plainText.indexOf('\n');
+      ensure(split>0&&split<256,'Bad header');
+      const [time,token,create]=JSON.parse(plainText.slice(0,split));
+      const stamp=Date.now();
+      ensure(Number.isSafeInteger(time)&&Math.abs(time-stamp)<90000,'Expired');
+      const pin=request.headers['x-kt-public'];
+      for(const [id,expires] of seen){if(expires>stamp)break;seen.delete(id);}
+      ensure(!seen.has(pin)&&seen.size<65536,'Duplicate');
+      seen.set(pin,stamp+180000);
+      request.headers.authorization=token?'Bearer '+token:undefined;
+      request.headers['x-kt-create-key']=create||undefined;
+      return core.parsePacket(plainText.slice(split+1),path);
+    }catch{throw new RequestError('Invalid packet');}
     }finally{bodyBytes-=size;}
   }
   async function handle(request, response) {
-    const headers = { 'access-control-allow-origin': '*', 'access-control-allow-methods': 'POST, OPTIONS', 'access-control-allow-headers': 'content-type, authorization, x-kt-create-key', 'cache-control': 'no-store', 'content-type': 'application/json' };
-    let counted=false,admitted=false,actor;
+    const headers = { 'access-control-allow-origin': '*', 'access-control-allow-methods': 'POST, OPTIONS', 'access-control-allow-headers': 'content-type, authorization, x-kt-create-key, x-kt-public', 'cache-control': 'no-store', 'content-type': 'application/json' };
+    let counted=false,admitted=false,actor,wire,reading=false,actorCounted=false;
+    const source=request.socket.remoteAddress||'unknown';
+    function releaseReader(){
+      if(!reading)return;
+      reading=false;
+      const n=readers.get(source)-1;
+      if(n)readers.set(source,n);else readers.delete(source);
+    }
+    async function send(status,result){
+      let data=JSON.stringify(result);
+      if(wire){
+        headers['content-type']='application/octet-stream';
+        data=await wire.seal(data,'response:'+status);
+      }
+      response.writeHead(status,headers);response.end(data);
+    }
     try {
       if (request.method === 'OPTIONS') { response.writeHead(204, headers); response.end(); return; }
       requireRequest(request.method === 'POST', 'Use POST', 405);
-      requireRequest(request.headers['content-type']?.split(';')[0] === 'application/json', 'Use application/json', 415);
-      const path = new URL(request.url, 'http://localhost').pathname;
+      const path=new URL(request.url,'http://localhost').pathname;
       requireRequest(paths.has(path),'Unknown endpoint',404);
-      requireRequest(request.headers['content-type']?.split(';')[0].trim().toLowerCase()==='application/json','Expected JSON',415);
-      const maximum=bodyLimit(path);requireRequest(!request.headers['content-length']||Number(request.headers['content-length'])<=maximum,'Request too large',413);
+      const pin=request.headers['x-kt-public'];
+      const loopback=['127.0.0.1','::1','::ffff:127.0.0.1'].includes(source);
+      requireRequest(pin&&transportKey||request.socket.encrypted||loopback, 'Encrypted invitation required',403);
+      const type=pin?'application/octet-stream':'application/json';
+      requireRequest(request.headers['content-type']?.split(';')[0].trim().toLowerCase()===type,'Wrong content type',415);
+      const maximum=bodyLimit(path)+(pin?284:0);
+      requireRequest(!request.headers['content-length']||Number(request.headers['content-length'])<=maximum,'Request too large',413);
+      const admission=['/direct','/campaign','/join'].includes(path);
       requireRequest(inFlight<limits.concurrentRequests,'Relay busy; retry shortly',429);
+      if(admission||pin){
+        requireRequest((readers.get(source)||0)<(admission?2:6),'Too many outstanding bodies',429);
+        readers.set(source,(readers.get(source)||0)+1);reading=true;
+      }
+      if(admission)limited('admit:'+source,limits.admissionBurst,limits.admissionPerSecond);
+      inFlight++;counted=true;
+      if(pin){
+        requireRequest(transportKey&&/^04[0-9a-f]{128}$/.test(pin),'Invalid invite key',400);
+        wire=await core.channel(transportKey,pin,path);
+      }
+      let data;
+      if(pin||admission){data=await body(request,maximum,path,wire);releaseReader();}
       if(path==='/create'&&createToken)requireRequest(validToken(request.headers['x-kt-create-key'])&&timingSafeEqual(Buffer.from(request.headers['x-kt-create-key']),Buffer.from(createToken)),'Only the relay owner can create rooms',403);
-      if(['/create','/direct','/campaign','/join'].includes(path)&&!(path==='/create'&&createToken)){
+      if(admission){
         requireRequest(admissions<8,'Admission service busy; retry shortly',429);
-        const source=request.socket.remoteAddress||'unknown';limited((path==='/create'?'create:':'admit:')+source,path==='/create'?3:limits.admissionBurst,path==='/create'?1/60:limits.admissionPerSecond);
         admissions++;admitted=true;
       }else if(path!=='/create'){
         const token=request.headers.authorization?.replace(/^Bearer /,'');requireRequest(validToken(token),'Invalid credentials',401);actor=secretHash(token);
         if(['/map','/map/reset','/snapshot','/appearance/restore'].includes(path))requireRequest([...rooms.values()].some(r=>r.players.get(1)?.hash===actor),'Only the game host can publish state',403);
         requireRequest([...rooms.values()].some(r=>[...r.players.values()].some(p=>p.hash===actor)),'Invalid credentials',401);
-        requireRequest((actorRequests.get(actor)||0)<4,'Player has too many requests in progress',429);limited('actor:'+actor,80,20);actorRequests.set(actor,(actorRequests.get(actor)||0)+1);
+        requireRequest((actorRequests.get(actor)||0)<4,'Player has too many requests in progress',429);limited('actor:'+actor,80,20);actorRequests.set(actor,(actorRequests.get(actor)||0)+1);actorCounted=true;
       }
-      inFlight++;counted=true;const data = await body(request,maximum,path);
+      if(!data)data=await body(request,maximum,path);
       requireRequest(data.version === VERSION, 'Incompatible Kinks Together protocol');
       let result;
       if (path === '/direct') {
@@ -170,10 +216,10 @@ function createRelay({ roundMs = 1000, idleMs = 30000, now = Date.now, certifica
           requireRequest(Array.isArray(data.identities)&&data.identities.length<=MAX_CHARACTERS,'Invalid saved identities');
           for(const saved of data.identities){
             requireRequest(Number.isInteger(saved.id)&&saved.id>=1&&saved.id<=MAX_CHARACTERS&&validName(saved.name),'Invalid saved player');
-            if(saved.id===1){requireRequest(!saved.profileId||saved.profileId===data.profileId,'This save belongs to another host',403);continue;}
+            if(saved.id===1){requireRequest(!saved.profileId||saved.profileId===data.profileId||saved.hash===secretHash(data.token),'This save belongs to another host',403);continue;}
             requireRequest(!room.players.has(saved.id)&&(!saved.profileId||validToken(saved.profileId))&&(!saved.hash||validToken(saved.hash)),'Invalid saved identity');
             requireRequest(!saved.profileId||![...room.players.values()].some(p=>p.profileId===saved.profileId),'Duplicate saved identity');
-            room.players.set(saved.id,{...saved,hash:saved.hash||secretHash(randomBytes(32).toString('hex')),connected:false,lastSeen:now(),sequence:0,legacy:!saved.profileId});
+            room.players.set(saved.id,{...saved,hash:saved.hash||secretHash(randomBytes(32).toString('hex')),connected:false,lastSeen:now(),sequence:0,});
           }
         }
         room.settings.turnMs=data.settings?.turnMs===undefined?roundMs:turnInterval(data.settings.turnMs);
@@ -193,10 +239,7 @@ function createRelay({ roundMs = 1000, idleMs = 30000, now = Date.now, certifica
           requireRequest(!reserved||reserved===player,'Profile credentials do not match saved character',401);
           // Rejoins need a seat too. Never recycle an absent player's character.
           if(!player?.connected)requireRequest(peers(room).length < MAX_ACTIVE, 'Party is full');
-          if(!player && !room.batch){
-            player=[...room.players.values()].filter(p=>p.legacy&&!p.connected).sort((a,b)=>a.id-b.id)[0];
-            if(player){player.hash=secretHash(data.token);player.profileId=data.profileId;player.legacy=false;}
-          }
+          // Unverified seats remain reserved. Only a matching token can restore a character.
           if (!player || !player.connected) requireRequest(!room.batch, 'Round is resolving; retry shortly', 409);
           if (!player) {
             requireRequest(room.players.size < MAX_CHARACTERS, 'Saved character limit reached. Rejoin with an existing character or start another world.');
@@ -293,6 +336,7 @@ function createRelay({ roundMs = 1000, idleMs = 30000, now = Date.now, certifica
               }
               const snapshotBytes=JSON.stringify(snap).length;requireRequest(snapshotBytes<=12*1024*1024,'Game state too large',413);
               requireRequest(cachedBytes-room.snapshotBytes+snapshotBytes<=limits.cacheBytes,'Relay cache is full',413);cachedBytes+=snapshotBytes-room.snapshotBytes;room.snapshotBytes=snapshotBytes;
+              snap.party=snap.party.map(({profileId,hash,token,...peer})=>peer);
               room.snapshot = snap;
               const used=new Set(Object.values(snap.mapRefs||{}));for(const [hash,map] of room.maps)if(!used.has(hash))discardMap(room,hash);
  room.round = data.round; room.snapshotRevision++; room.revision++;
@@ -312,15 +356,14 @@ function createRelay({ roundMs = 1000, idleMs = 30000, now = Date.now, certifica
           }
         }
       }
-      response.writeHead(200, headers); response.end(JSON.stringify({ ok: true, ...result }));
+      await send(200,{ok:true,...result});
     } catch (error) {
       if(!request.complete)headers.connection='close';
-      if (!response.headersSent) response.writeHead(error.status || 400, headers);
-      response.end(JSON.stringify({ ok: false, error: error.status ? error.message : 'Invalid request: ' + error.message, ...(error.code ? { code: error.code } : {}) }));
-    }finally{if(counted){inFlight--;if(actor){const left=actorRequests.get(actor)-1;if(left)actorRequests.set(actor,left);else actorRequests.delete(actor);}}if(admitted)admissions--;}
+      if(!response.headersSent)await send(error.status||400,{ok:false,error:error.status?error.message:'Invalid request',...(error.code?{code:error.code}:{})}).catch(()=>response.destroy());
+    }finally{releaseReader();if(counted){inFlight--;if(actorCounted){const left=actorRequests.get(actor)-1;if(left)actorRequests.set(actor,left);else actorRequests.delete(actor);}}if(admitted)admissions--;}
   }
   const server = certificate ? https.createServer({ cert: certificate, key }, handle) : http.createServer(handle);
-  server.requestTimeout = 15000; server.headersTimeout = 10000; server.maxConnections = 128;
+  server.setTimeout(15000,socket=>socket.destroy()); server.requestTimeout = 15000; server.headersTimeout = 10000; server.maxConnections = 128;
   server.on('close', () => {closed=true;clearInterval(timer);for(const room of rooms.values())discardRoom(room);});
   return { server, rooms,createToken };
 }

@@ -1,1 +1,1 @@
-{"modname":"Kinks Together","moddesc":"Join by IP or host using the Kinks Together host package.","author":"max","modbuild":"0.6.20","gamemajor":5,"gameminor":5,"gamepatch_min":14,"gamepatch_max":14,"priority":-110,"fileorder":["KinksTogether.js"]}
+{"modname":"Kinks Together","moddesc":"Join by invitation or host using the Kinks Together host package.","author":"max","modbuild":"0.6.21","gamemajor":5,"gameminor":5,"gamepatch_min":14,"gamepatch_max":14,"priority":-110,"fileorder":["KinksTogether.js"]}

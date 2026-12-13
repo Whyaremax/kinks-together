@@ -1,7 +1,7 @@
 /* Kinks Together. Copyright (c) 2026. SPDX-License-Identifier: MIT */
 (function (root) {
   'use strict';
-  const VERSION = 11;
+  const VERSION = 12;
   // Active seats and persistent characters have separate limits.
   const MAX_ACTIVE = 8, MAX_CHARACTERS = 32;
   const MAX_ARRAY_LENGTH=262144,MAX_CODEC_NODES=2000000;
@@ -215,7 +215,60 @@
     if(value.defaultDress!==undefined)ensure(Array.isArray(value.defaultDress)&&value.defaultDress.length<=512,'Invalid default dress');
     return value;
   }
-  const api = { parsePacket, VERSION, MAX_ACTIVE, MAX_CHARACTERS, MAX_ARRAY_LENGTH, ensure, plain, pack, unpack, clone, validateInput, prepareInput, validateCosmetic, validateInteraction, inputTypes, tradeTypes, entityInputs };
+  const cryptoAPI=()=>root.crypto;
+  const encoder=new TextEncoder();
+  const decodePacket=bytes=>new TextDecoder('utf-8',{fatal:true}).decode(bytes);
+  async function readReply(response,limit){
+    const reader=response.body?.getReader();
+    ensure(reader,'Missing relay response');
+    const chunks=[];let size=0;
+    try{
+      const length=response.headers.get('content-length');
+      ensure(length===null||(/^\d+$/.test(length)&&Number(length)<=limit),'Relay reply too large');
+      for(;;){
+        const {done,value}=await reader.read();
+        if(done)break;
+        size+=value.byteLength;
+        ensure(size<=limit,'Relay reply too large');
+        chunks.push(value);
+      }
+    }catch(error){await reader.cancel().catch(()=>{});throw error;}
+    finally{reader.releaseLock();}
+    const result=new Uint8Array(size);let offset=0;
+    for(const part of chunks){result.set(part,offset);offset+=part.length;}
+    return result;
+  }
+  // One ephemeral client key per exchange. The host public key comes
+  // from the invitation, never from an unauthenticated discovery reply.
+  const curve={name:'ECDH',namedCurve:'P-256'};
+  async function keyPair(){
+    const subtle=cryptoAPI().subtle;
+    const pair=await subtle.generateKey(curve,false,['deriveBits']);
+    const raw=new Uint8Array(await subtle.exportKey('raw',pair.publicKey));
+    return {privateKey:pair.privateKey,pin:Array.from(raw,b=>b.toString(16).padStart(2,'0')).join('')};
+  }
+  async function channel(pair,pin,path){
+    ensure(/^04[0-9a-f]{128}$/.test(pin),'Invalid invitation key');
+    const subtle=cryptoAPI().subtle;
+    const peer=await subtle.importKey('raw',Uint8Array.from(pin.match(/../g),x=>parseInt(x,16)),curve,false,[]);
+    const shared=await subtle.deriveBits({name:'ECDH',public:peer},pair.privateKey,256);
+    const base=await subtle.importKey('raw',shared,'HKDF',false,['deriveKey']);
+    async function key(direction){
+      return subtle.deriveKey({name:'HKDF',hash:'SHA-256',salt:encoder.encode('KinksTogether v12'),info:encoder.encode(direction+path)},base,{name:'AES-GCM',length:256},false,['encrypt','decrypt']);
+    }
+    return {
+      async seal(text,direction){
+        const iv=cryptoAPI().getRandomValues(new Uint8Array(12));
+        const data=await subtle.encrypt({name:'AES-GCM',iv},await key(direction),encoder.encode(text));
+        const out=new Uint8Array(data.byteLength+12);out.set(iv);out.set(new Uint8Array(data),12);return out;
+      },
+      async open(data,direction){
+        ensure(data.byteLength>=28,'Truncated reply');
+        return decodePacket(await subtle.decrypt({name:'AES-GCM',iv:data.subarray(0,12)},await key(direction),data.subarray(12)));
+      }
+    };
+  }
+  const api = { keyPair, channel, readReply, decodePacket, parsePacket, VERSION, MAX_ACTIVE, MAX_CHARACTERS, MAX_ARRAY_LENGTH, ensure, plain, pack, unpack, clone, validateInput, prepareInput, validateCosmetic, validateInteraction, inputTypes, tradeTypes, entityInputs };
   root.KinksTogetherCore = api;
 })(globalThis);
 
@@ -1320,12 +1373,16 @@
       }
       return count;
     }
-    restrain(from, to, type, name) {
+    restraintProof(from,to,loose,definition,variant){
+      return JSON.stringify(pack([loose,definition.name,definition.curse,definition.events,variant?.key,variant?.definition]));
+    }
+    restrain(from, to, type, name, proof) {
       this.near(from, to); this.hands(from);
       const source = this.owned(from, type, name), loose = source.item;
       const definition = this.adapter.withPlayer(from, () => this.call('KDRestraint', loose));
       check(definition, 'Unknown restraint');
       const variant = this.variants(from, to, loose);
+      check(proof===this.restraintProof(from,to,loose,definition,variant),'The offered item changed. Ask for consent again.');
       const added = this.adapter.withPlayer(to, () => {
         check(this.call('KDCanAddRestraint', definition, false, '', false, undefined, true, true), 'Existing restraints or game rules block that restraint');
         if (variant) variant.target[variant.key] = variant.definition;
@@ -1401,10 +1458,11 @@
           case 'restrain': {
             this.near(actor, data.targetId); this.hands(actor);
             const owned = this.owned(actor, data.itemType, data.item), label = this.label(owned.item);
-            const definition = this.stock('KDRestraint')?.(owned.item);
+            const definition = this.adapter.withPlayer(actor,()=>this.call('KDRestraint',owned.item));
             check(definition && !definition.shrine?.includes('Raw'), 'Select a wearable restraint. Raw materials cannot be worn.');
             const cursed = !!(owned.item.curse || definition.curse);
-            this.offer(actor, data.targetId, 'restrain', { item: data.item, itemType: data.itemType, label, cursed });
+            const proof=this.restraintProof(actor,data.targetId,owned.item,definition,this.variants(actor,data.targetId,owned.item));
+            this.offer(actor, data.targetId, 'restrain', { proof, item: data.item, itemType: data.itemType, label, cursed });
             this.event([actor], 'Offered ' + label + ' to ' + this.name(data.targetId) + '.'); break;
           }
           case 'give': {
@@ -1427,7 +1485,7 @@
             if (request.kind === 'leash') { this.attach(request.from, actor); this.spendTurn(); this.event([request.from, actor], this.name(actor) + ' accepted a leash from ' + this.name(request.from) + '.'); }
             else if (request.kind === 'useItem') this.support.useItem(request.from, actor, request, true);
             else if (request.kind === 'carry') this.startCarry(request.from, actor);
-            else if (request.kind === 'restrain') { const label = this.restrain(request.from, actor, request.itemType, request.item); this.spendTurn(); this.event([request.from, actor], this.name(request.from) + ' applied ' + label + ' to ' + this.name(actor) + '.'); }
+            else if (request.kind === 'restrain') { const label = this.restrain(request.from, actor, request.itemType, request.item, request.proof); this.spendTurn(); this.event([request.from, actor], this.name(request.from) + ' applied ' + label + ' to ' + this.name(actor) + '.'); }
             else if (request.kind === 'item') { const label = this.transfer(actor, request.from, request.itemType, request.item, request.quantity); this.spendTurn(); this.event([request.from, actor], this.name(actor) + ' fulfilled the request for ' + request.quantity + ' × ' + label + '.'); }
             break;
           }
@@ -1473,7 +1531,7 @@
     }
     view(id) {
       if (!this.adapter.isHost && this.localView) return clone(this.localView);
-      const decorate = request => ({ ...request, fromName: this.name(request.from), toName: this.name(request.to) });
+      const decorate = ({proof,...request}) => ({ ...request, fromName: this.name(request.from), toName: this.name(request.to) });
       const pair = this.carryPair(id), captors = [];
       if (pair?.carrier === id) for (const enemy of this.adapter.world.KDMapData.get().Entities) {
         try { this.captorFor(id, enemy.id); captors.push({ id: enemy.id, name: enemy.Enemy.name }); }
@@ -2469,9 +2527,9 @@
     joinDialog(advanced=false){
       const f=this.form('Join game');if(!f)return;
       if(!advanced) {
-        const ip=f.field('Host IP',this.lastHostIP||'');
+        const ip=f.field('Host invitation',this.lastHostIP||'');
         ip.id='kt-join-ip';
-        ip.placeholder='192.168.1.25';
+        ip.placeholder='Paste the complete invitation';
         ip.autocomplete='off';
         const error=root.document.createElement('p');
         error.style.color='#ffc5ad';
@@ -2490,7 +2548,7 @@
             f.overlay.remove();
           } catch(e) {
             if(!this.api.connected)this.onLeave();
-            error.textContent=e.transportFailure?'Could not reach the host. Check the IP address and that they are hosting.':e.message;
+            error.textContent=e.transportFailure?'Could not reach the host. Check your invitation and confirm the host is online.':e.message;
           } finally {
             join.disabled=false;
           }
@@ -2534,7 +2592,7 @@
   if (root.KinksTogether) return;
   const { ensure, prepareInput, clone, VERSION } = root.KinksTogetherCore;
   const { StockAdapter } = root.KinksTogetherAdapter;
-  let session = null, adapter = null, pollTimer = null, busy = false, queued = false, pendingSave = null, connecting = false, pendingPublication = null;
+  let session = null, adapter = null, pollTimer = null, busy = false, queued = false, pendingSave = null, pendingImport = null, connecting = false, pendingPublication = null;
   let pendingInput=null,pollFlight=null,leaving=false,leaveFlight=null;
   const identifier=name=>typeof name==='string'&&/^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(name);
   const read=name=>{if(!identifier(name))return;try{return new Function('return '+name)();}catch{return undefined;}},write=(name,value)=>{if(!identifier(name))return;try{new Function('value',name+'=value')(value);}catch{}};
@@ -2578,22 +2636,45 @@
   function show(text) { partyStatus=text; }
   async function request(path, data = {}, target = session) {
     ensure(target, 'No multiplayer session');
-    let response;
-    try { response = await fetch(target.url + path, {
-      method: 'POST', headers: { 'content-type': 'application/json', ...(target.token ? { authorization: 'Bearer ' + target.token } : {}),...(path==='/create'&&target.createToken?{'x-kt-create-key':target.createToken}:{}) },
-      body: JSON.stringify({ version: VERSION, room: target.room, ...data }), signal: AbortSignal.timeout(10000)
-    }); } catch(error) { error.transportFailure=true;throw error; }
-    if(response.status>=500||response.status===429){const error=new Error('Relay temporarily unavailable (HTTP '+response.status+')');error.transportFailure=true;throw error;}
+    const {keyPair,channel,readReply,decodePacket,parsePacket}=root.KinksTogetherCore;
+    const options={method:'POST',redirect:'error',credentials:'omit',cache:'no-store',signal:AbortSignal.timeout(10000)};
+    const payload=JSON.stringify({version:VERSION,room:target.room,...data});
+    const create=path==='/create'?target.createToken:null;
+    let wire;
+    if(target.pin){
+      const pair=await keyPair();
+      wire=await channel(pair,target.pin,path);
+      options.headers={'content-type':'application/octet-stream','x-kt-public':pair.pin};
+      options.body=await wire.seal(JSON.stringify([Date.now(),target.token||null,create||null])+'\n'+payload,'request');
+    }else{
+      const origin=new URL(target.url);
+      ensure(origin.protocol==='https:'||origin.hostname==='127.0.0.1','Use the complete host invitation or HTTPS');
+      options.headers={'content-type':'application/json',...(target.token?{authorization:'Bearer '+target.token}:{}),...(create?{'x-kt-create-key':create}:{})};
+      options.body=payload;
+    }
     let result;
-    try { ensure(response.headers.get('content-type')?.split(';')[0].trim().toLowerCase()==='application/json','Expected relay JSON');
-      result = root.KinksTogetherCore.parsePacket(await response.text(),path,true); }
-    catch(error){if(['TypeError','AbortError','TimeoutError'].includes(error.name))error.transportFailure=true;throw error;}
+    try{
+      const response=await fetch(target.url+path,options);
+      if(response.status>=500||response.status===429){
+        await response.body?.cancel();
+        throw Object.assign(Error('Relay temporarily unavailable (HTTP '+response.status+')'),{transportFailure:true});
+      }
+      ensure(response.headers.get('content-type')?.split(';')[0].trim().toLowerCase()===(wire?'application/octet-stream':'application/json'),'Unexpected relay format');
+      const limit=path==='/poll'?32*1024*1024:path==='/asset/get'?512*1024:256*1024;
+      const bytes=await readReply(response,limit);
+      result=parsePacket(wire?await wire.open(bytes,'response:'+response.status):decodePacket(bytes),path,true);
+    }catch(error){if(['TypeError','AbortError','TimeoutError'].includes(error.name))error.transportFailure=true;throw error;}
     if (!result.ok) { const error = new Error(result.error || 'Relay request failed'); error.code = result.code; throw error; } return result;
   }
-  function base() {
-    const url = new URL(address.value); ensure(['http:', 'https:'].includes(url.protocol) && !url.username && !url.password && url.pathname === '/' && !url.search && !url.hash, 'Use a relay origin, e.g. http://127.0.0.1:7788');
-    return { url: url.origin, name: name.value.trim() };
+  function endpoint(value){
+    const url=new URL(value);
+    ensure(['http:','https:'].includes(url.protocol)&&!url.username&&!url.password&&url.pathname==='/'&&!url.search,'Use a relay address');
+    const pin=url.hash.slice(1);
+    ensure(!pin||/^04[0-9a-f]{128}$/.test(pin),'Invalid host invitation');
+    ensure(pin||url.protocol==='https:'||url.hostname==='127.0.0.1','Paste the complete invitation from the host');
+    return {url:url.origin,pin};
   }
+  function base(){return {...endpoint(address.value),name:name.value.trim()};}
   function stash(target) {
     // Persist before reserving a character. Storage errors abort admission.
     localStorage.setItem('KinksTogether:' + target.url + ':' + target.room, JSON.stringify({ token: target.token, name: target.name, id: target.id }));
@@ -2669,7 +2750,7 @@
   }
   async function connectCore(host,{direct,hostIP,beforeJoin}) {
     const mine = ++generation;
-    const target = hostIP===undefined ? base() : {url:directOrigin(hostIP)};
+    const target = hostIP===undefined ? base() : endpoint(hostIP.includes("://")?hostIP:directOrigin(hostIP));
     target.direct = direct;
     let invitation;
     if(hostIP!==undefined) {
@@ -2686,17 +2767,23 @@
       beforeJoin?.();
     }
     const a = prepare();
-    const profile=await root.KinksTogetherProfile.identity(localStorage);target.profileId=profile.id;
+    const profile=await root.KinksTogetherProfile.identity(localStorage);
     const loaded=host?saves.loaded:null;
     const startingSnapshot=loaded?.snapshot||pendingSave;
     if (host) {
       target.createToken=embeddedRelay?.createToken||externalCreateToken;
-      target.campaignId=loaded?.campaignId||root.KinksTogetherProfile.secret();
-      target.token=await profile.token(target.campaignId);target.room='creating';stash(target);
+      target.campaignId=loaded?.campaignId||pendingImport?.campaignId||root.KinksTogetherProfile.secret();
+      target.profileId=await profile.token('profile:'+target.campaignId);target.token=await profile.token(target.campaignId);target.room='creating';stash(target);
       const savedSettings=loaded?.settings||startingSnapshot?.settings;
       target.settings={individualMovement:individualMovement.checked,...savedSettings,
         turnMs:selectedTurnMs??(turnRates.includes(savedSettings?.turnMs)?savedSettings.turnMs:1000)};
-      target.identities=loaded?.identities||startingSnapshot?.party?.map(p=>({id:p.id,name:p.name}))||[];
+      const saved=loaded?.identities||pendingImport?.identities||[];
+      const identities=new Map(saved.map(p=>[p.id,p]));
+      for(const [key] of Object.entries(startingSnapshot?.characters||{})){
+        const id=Number(key);
+        if(id!==1&&!identities.has(id))identities.set(id,{id,name:startingSnapshot.party?.find(p=>p.id===id)?.name||'Reserved '+id});
+      }
+      target.identities=[...identities.values()];
       const {mods}=await localMods();
       await saves.begin(!!loaded);
       const result = await request('/create', { mods, token: target.token, name: target.name, password: roomPassword, gameVersion: a.version, campaignId:target.campaignId, profileId:target.profileId, identities:target.identities, settings:target.settings }, target);
@@ -2707,11 +2794,11 @@
       if(invitation) {
         target.room=invitation.room;
         target.campaignId=invitation.campaignId;
-        target.name='Player '+profile.id.slice(0,8);
+        target.name='Player '+(await profile.token('name:'+target.campaignId)).slice(0,8);
       } else {
         target.campaignId=campaign.campaignId;
       }
-      target.token=await profile.token(target.campaignId);stash(target);
+      target.profileId=await profile.token('profile:'+target.campaignId);target.token=await profile.token(target.campaignId);stash(target);
       let result;
       for (let retry = 0; ; retry++) {
         try { result = await request('/join', { token: target.token, profileId:target.profileId, name: target.name, password: roomPassword, gameVersion: a.version }, target);target.settings=result.settings;break; }
@@ -2737,7 +2824,7 @@
         if (startingSnapshot) {
           a.restoreSnapshot(startingSnapshot);
           a.settings={...a.settings,...target.settings};
-          if(startingSnapshot===pendingSave)pendingSave=null;
+          if(startingSnapshot===pendingSave){pendingSave=null;pendingImport=null;}
         }
         a.characters.set(1, a.character());
       }
@@ -2915,7 +3002,8 @@
   }
   function download() {
     ensure(session?.host && adapter, 'Only the host can export a party save');
-    const payload = { format: 'kinks-together', version: 2, gameVersion: adapter.version, snapshot: adapter.snapshot() };
+    const payload = { format: 'kinks-together', version: 3, gameVersion: adapter.version,
+      campaignId:session.campaignId, identities:(session.identities||[]).filter(p=>p.id!==1).map(({id,name,hash})=>({id,name,hash})),snapshot: adapter.snapshot() };
     const url = URL.createObjectURL(new Blob([JSON.stringify(payload)], { type: 'application/json' }));
     const link = element('a', '', document.body); link.href = url; link.download = 'kinks-together-save.json'; link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
@@ -2925,9 +3013,11 @@
       ensure(!session, 'Leave the session before importing');
       const file = upload.files[0]; ensure(file && file.size <= 128 * 1024 * 1024, 'Invalid party save');
       const save = JSON.parse(await file.text());
-      ensure(save.format === 'kinks-together' && [1,2].includes(save.version) && save.gameVersion === new StockAdapter().version && save.snapshot?.characters?.['1'], 'Incompatible party save');
+      ensure(save.format === 'kinks-together' && [1,2,3].includes(save.version) && save.gameVersion === new StockAdapter().version && save.snapshot?.characters?.['1'], 'Incompatible party save');
+      if(save.version===3)ensure(/^[0-9a-f]{64}$/.test(save.campaignId)&&Array.isArray(save.identities),'Missing character verifiers');
+      pendingImport=save.version===3?save:null;
       pendingSave=save.snapshot;
-      partyMenu.importMessage='Party save selected. Host this world and rejoin in the original player order.';
+      partyMenu.importMessage=save.version===3?'Party imported. Rejoin with the original profiles.':'Older save. Unverified guest seats stay locked.';
     } catch(error) {
       partyMenu.importMessage=error.message;
     } finally {
@@ -2966,8 +3056,8 @@
     connectionError.style.color='#ffc5ad';
     connectionError.setAttribute('role','status');
     if(automatic) {
-      element('p','Anyone who can reach your LAN or VPN address can join.',box);
-      const direct=button('Host by IP',async()=>{
+      element('p','Share your invitation privately over a trusted channel.',box);
+      const direct=button('Host by invite',async()=>{
         direct.disabled=true;
         connectionError.textContent='';
         try {
@@ -3430,16 +3520,16 @@
         const endpoints=embeddedRelay?.addresses?.length ? embeddedRelay.addresses : [session.url];
         const choices=endpoints.map(url=>{
           const parsed=new URL(url);
-          const address=session.direct?(parsed.port==='7788'?parsed.hostname:parsed.host):url;
-          return {key:url,text:address,value:address};
+          const address=embeddedRelay?url:session.url+(session.pin?'#'+session.pin:'');
+          return {key:url,text:parsed.host,value:address};
         });
-        this.text(session.direct?'Host IP':'Relay address',1425,416,600,26);
+        this.text('Host invitation',1425,416,600,26);
         const address=this.picker('Address',choices,1120,445,610);
         const copy=async value=>{
           await navigator.clipboard.writeText(value);
           this.notify('Copied to clipboard');
         };
-        this.button('Copy','Copy address',1120,517,610,()=>copy(address));
+        this.button('Copy','Copy invite',1120,517,610,()=>copy(address));
         if(!session.direct){
           this.text('Room '+session.room,1425,608,590,24);
           this.button('CopyPassword','Copy password',1120,635,610,()=>copy(password.value));
@@ -3449,7 +3539,7 @@
   }
   const partyMenu=new PartyMenu();
 
-  root.addEventListener('beforeunload', () => { if (session) void fetch(session.url + '/leave', { method: 'POST', keepalive: true, headers: { 'content-type': 'application/json', authorization: 'Bearer ' + session.token }, body: JSON.stringify({ version: VERSION, room: session.room }) }); });
+  root.addEventListener('beforeunload',()=>{if(session)void request('/leave',{},session).catch(()=>{});});
   root.KinksTogether = { hostLocal, openHostDialog:hostDialog, host: (options={}) => {if(options.createKey!==undefined)externalCreateToken=String(options.createKey);return connect(true);}, join: () => connect(false), joinDirect: (hostIP,beforeJoin) => connect(false,{direct:true,hostIP,beforeJoin}), leave, wait: () => submit('tick', { delta: 1 }), interact, refreshAppearance:()=>adapter?.appearanceClient.update(true), saveParty, exportSave: download, get connected() { return !!session; }, get teammates() { return clone(adapter?.publicRoster || []); }, get inventory() { return session && initialized ? adapter.interactions.inventoryView(session.id) : []; }, get interactions() { return session && initialized ? adapter.interactions.view(session.id) : null; }, get diagnostics() { return {saveSlot:saves.slot,saveError,individualMovement:adapter?.settings.individualMovement,appearanceError:adapter?.appearanceClient?.error, playerId: session?.id, round: session?.round, initialized, paused, lastError, inputError }; } };
   if(root.KinksTogetherMenu){menus=new root.KinksTogetherMenu.GameMenu({read,write,api:root.KinksTogether,partyMenu,hostDialog,address,name,room,password,saves,onError:error=>{inputError=error.message;show(error.message);}});menus.install();root.KinksTogether.openMultiplayer=()=>menus.open();}
 })(globalThis);

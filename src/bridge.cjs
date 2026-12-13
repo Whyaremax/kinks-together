@@ -44,9 +44,9 @@ function install({app,ipcMain,dialog}){
   function info(relay){
     const port=relay.server.address().port,addresses=[];
     if(!relay.localOnly)for(const list of Object.values(os.networkInterfaces()))for(const address of list||[]){
-      if(address.family==='IPv4'&&!address.internal)addresses.push('http://'+address.address+':'+port);
+      if(address.family==='IPv4'&&!address.internal)addresses.push('http://'+address.address+':'+port+'#'+relay.pin);
     }
-    return {url:'http://127.0.0.1:'+port,addresses:[...new Set(addresses)],port,localOnly:relay.localOnly,createToken:relay.createToken};
+    return {url:'http://127.0.0.1:'+port,addresses:[...new Set(addresses)],port,pin:relay.pin,localOnly:relay.localOnly,createToken:relay.createToken};
   }
   async function stop(id){
     if(starting.has(id))await starting.get(id).catch(()=>{});
@@ -74,8 +74,9 @@ function install({app,ipcMain,dialog}){
         owner(event);
       }
       const createToken = randomBytes(32).toString('hex');
-      const relay = createRelay({requirePassword:!options.localOnly && !directJoin,directJoin,createToken,limits:{maxRooms:1}});
-      relay.localOnly=options.localOnly;relay.createToken=createToken;
+      const transportKey=await require('./core.js').keyPair();
+      const relay = createRelay({transportKey,requirePassword:!options.localOnly && !directJoin,directJoin,createToken,limits:{maxRooms:1}});
+      relay.pin=transportKey?.pin;relay.localOnly=options.localOnly;relay.createToken=createToken;
       try{await new Promise((resolve,reject)=>{relay.server.once('error',reject);relay.server.listen(options.port,options.localOnly?'127.0.0.1':'0.0.0.0',()=>{relay.server.removeListener('error',reject);resolve();});});}
       catch(error){relay.server.close();throw new Error(error.code==='EADDRINUSE'?'That port is already in use. Choose another port or use 0 for automatic selection.':error.message);}
       try{owner(event);if(sender.isDestroyed())throw new Error('The game window was closed');}

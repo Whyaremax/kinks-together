@@ -238,7 +238,7 @@ test('online seats free up while saved identities stay distinct',async t=>{
 test('pickup accepts only a tile and the embedded client uses the shipping core',()=>{
   const fs=require('node:fs'),core=require('./core.js');
   const read=name=>fs.readFileSync(path.join(__dirname,name),'utf8').replaceAll('\r\n','\n');
-  assert.ok(read('KinksTogether.js').startsWith(read('core.js').split('  if (typeof module')[0]));
+  assert.ok(read('KinksTogether.js').startsWith(read('core.js').split('  if (typeof module')[0].replace("root.crypto?.subtle?root.crypto:require('node:crypto').webcrypto", 'root.crypto')));
   const tile={x:4,y:8};
   assert.deepEqual(core.prepareInput('pickup',tile),{type:'pickup',data:tile});
   for(const data of [{x:1},{x:1,y:-1},{x:0.2,y:3},{...tile,item:'PotionMana'}])
@@ -263,4 +263,91 @@ test('relay accepts only JSON and offers no mod transfer routes',async t=>{
   assert.equal(reply.status,415);
   await request(relay,'/mods/send',{}, {},404);
   await request(relay,'/campaign',{modHash:'unused'}, {},400);
+});
+
+// Regression coverage for the 0.6.19 review.
+test('legacy characters stay reserved and the public roster contains no identifiers',async t=>{
+  const relay=await start(t,{});
+  const host={name:'Host',token:secret(),password:'',profileId:secret(),
+    identities:[{id:2,name:'Reserved'}]};
+  const opened=await request(relay,'/create',host,{'x-kt-create-key':relay.createToken});
+  const guest={name:'Guest',token:secret(),profileId:secret(),password:'',room:opened.room};
+  const joined=await request(relay,'/join',guest);
+  assert.equal(joined.playerId,3);
+  const poll=await request(relay,'/poll',{room:opened.room},{authorization:'Bearer '+guest.token});
+  for(const packet of [opened,joined,poll]){
+    assert.ok(packet.players.every(p=>!('profileId' in p)&&!('hash' in p)));
+    assert.ok(!('identities' in packet));
+  }
+});
+
+test('portable verifiers restore the right seat regardless of join order',async t=>{
+  const relay=await start(t,{}),token=secret();
+  const hash=createHash('sha256').update(token).digest('hex');
+  const host={name:'Host',token:secret(),password:'',identities:[{id:2,name:'Returning',hash}]};
+  const {room}=await request(relay,'/create',host,{'x-kt-create-key':relay.createToken});
+  await request(relay,'/join',{name:'Returning',token:secret(),password:'',room},{},400);
+  const join=(token,name)=>request(relay,'/join',{name,token,password:'',room});
+  assert.equal((await join(secret(),'Other')).playerId,3);
+  assert.equal((await join(token,'Returning')).playerId,2);
+});
+
+test('reply size limit applies both to declared length and chunked bodies',async()=>{
+  const {readReply}=require('./core.js');
+  await assert.rejects(readReply(new Response('a',{headers:{'content-length':'9'}}),8),/too large/);
+  let cancelled=false;
+  const chunks=new ReadableStream({pull(c){c.enqueue(new Uint8Array(5))},cancel(){cancelled=true}});
+  await assert.rejects(readReply(new Response(chunks),8),/too large/);
+  assert.equal(cancelled,true);
+  assert.equal((await readReply(new Response('12345678'),8)).length,8);
+});
+
+test('invitation keys authenticate responses and bind them to the endpoint',async()=>{
+  const core=require('./core.js');
+  const host=await core.keyPair(),client=await core.keyPair();
+  const tx=await core.channel(client,host.pin,'/poll');
+  const rx=await core.channel(host,client.pin,'/poll');
+  const data=await tx.seal('party','request');
+  assert.equal(await rx.open(data,'request'),'party');
+  await assert.rejects(rx.open(data,'response:200'));
+  await assert.rejects((await core.channel(host,client.pin,'/join')).open(data,'request'));
+  await assert.rejects((await core.channel(await core.keyPair(),client.pin,'/poll')).open(data,'request'));
+});
+
+test('changed offered item or variant invalidates consent before application',()=>{
+  const src=require('node:fs').readFileSync(path.join(__dirname,'KinksTogether.js'),'utf8');
+  const methods=src.slice(src.indexOf('    restraintProof('),src.indexOf('    selected(id, restraintId'));
+  const proto=Function('pack','check','return class {'+methods+'}')(require('./core.js').pack,assert.ok).prototype;
+  const item={name:'test',id:1,events:[],data:{}},def={name:'test'},variant={key:'test',definition:{}};
+  const party=Object.assign(Object.create(proto),{near(){},hands(){},owned:()=>({item}),
+    adapter:{withPlayer:(_,fn)=>fn()},call:key=>{assert.equal(key,'KDRestraint');return def},variants:()=>variant});
+  const proof=party.restraintProof(1,2,item,def,variant);
+  for(const key of ['curse','id','data','faction','events','inventoryVariant']){
+    const original=item[key];item[key]='changed';
+    assert.throws(()=>party.restrain(1,2,'test','test',proof),/changed/);
+    if(original===undefined)delete item[key];else item[key]=original;
+  }
+  variant.definition.changed=true;
+  assert.throws(()=>party.restrain(1,2,'test','test',proof),/changed/);
+});
+
+test('pending body readers have separate per-source budgets and release them on completion',async t=>{
+  const relay=createRelay({directJoin:true,limits:{maxRooms:1}});
+  t.after(()=>relay.server.close());
+  const handler=relay.server.listeners('request')[0];
+  function admission(source,ready){
+    const req={method:'POST',url:'/direct',complete:true,headers:{'content-type':'application/json'},
+      socket:{remoteAddress:source,encrypted:true},
+      async *[Symbol.asyncIterator](){await ready;yield Buffer.from(JSON.stringify({version:VERSION,gameVersion}));}};
+    let status;
+    return handler(req,{writeHead(code){status=code},end(){}}).then(()=>status);
+  }
+  let release;
+  const wait=new Promise(resolve=>{release=resolve});
+  const a=admission('first',wait),b=admission('first',wait);
+  try{
+    assert.equal(await admission('first'),429);
+    assert.equal(await admission('second'),404); // No room yet
+  }finally{release();await Promise.all([a,b]);}
+  assert.equal(await admission('first'),404);
 });

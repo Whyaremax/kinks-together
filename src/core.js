@@ -1,7 +1,7 @@
 /* Kinks Together. Copyright (c) 2026. SPDX-License-Identifier: MIT */
 (function (root) {
   'use strict';
-  const VERSION = 11;
+  const VERSION = 12;
   // Active seats and persistent characters have separate limits.
   const MAX_ACTIVE = 8, MAX_CHARACTERS = 32;
   const MAX_ARRAY_LENGTH=262144,MAX_CODEC_NODES=2000000;
@@ -215,7 +215,60 @@
     if(value.defaultDress!==undefined)ensure(Array.isArray(value.defaultDress)&&value.defaultDress.length<=512,'Invalid default dress');
     return value;
   }
-  const api = { parsePacket, VERSION, MAX_ACTIVE, MAX_CHARACTERS, MAX_ARRAY_LENGTH, ensure, plain, pack, unpack, clone, validateInput, prepareInput, validateCosmetic, validateInteraction, inputTypes, tradeTypes, entityInputs };
+  const cryptoAPI=()=>root.crypto?.subtle?root.crypto:require('node:crypto').webcrypto;
+  const encoder=new TextEncoder();
+  const decodePacket=bytes=>new TextDecoder('utf-8',{fatal:true}).decode(bytes);
+  async function readReply(response,limit){
+    const reader=response.body?.getReader();
+    ensure(reader,'Missing relay response');
+    const chunks=[];let size=0;
+    try{
+      const length=response.headers.get('content-length');
+      ensure(length===null||(/^\d+$/.test(length)&&Number(length)<=limit),'Relay reply too large');
+      for(;;){
+        const {done,value}=await reader.read();
+        if(done)break;
+        size+=value.byteLength;
+        ensure(size<=limit,'Relay reply too large');
+        chunks.push(value);
+      }
+    }catch(error){await reader.cancel().catch(()=>{});throw error;}
+    finally{reader.releaseLock();}
+    const result=new Uint8Array(size);let offset=0;
+    for(const part of chunks){result.set(part,offset);offset+=part.length;}
+    return result;
+  }
+  // One ephemeral client key per exchange. The host public key comes
+  // from the invitation, never from an unauthenticated discovery reply.
+  const curve={name:'ECDH',namedCurve:'P-256'};
+  async function keyPair(){
+    const subtle=cryptoAPI().subtle;
+    const pair=await subtle.generateKey(curve,false,['deriveBits']);
+    const raw=new Uint8Array(await subtle.exportKey('raw',pair.publicKey));
+    return {privateKey:pair.privateKey,pin:Array.from(raw,b=>b.toString(16).padStart(2,'0')).join('')};
+  }
+  async function channel(pair,pin,path){
+    ensure(/^04[0-9a-f]{128}$/.test(pin),'Invalid invitation key');
+    const subtle=cryptoAPI().subtle;
+    const peer=await subtle.importKey('raw',Uint8Array.from(pin.match(/../g),x=>parseInt(x,16)),curve,false,[]);
+    const shared=await subtle.deriveBits({name:'ECDH',public:peer},pair.privateKey,256);
+    const base=await subtle.importKey('raw',shared,'HKDF',false,['deriveKey']);
+    async function key(direction){
+      return subtle.deriveKey({name:'HKDF',hash:'SHA-256',salt:encoder.encode('KinksTogether v12'),info:encoder.encode(direction+path)},base,{name:'AES-GCM',length:256},false,['encrypt','decrypt']);
+    }
+    return {
+      async seal(text,direction){
+        const iv=cryptoAPI().getRandomValues(new Uint8Array(12));
+        const data=await subtle.encrypt({name:'AES-GCM',iv},await key(direction),encoder.encode(text));
+        const out=new Uint8Array(data.byteLength+12);out.set(iv);out.set(new Uint8Array(data),12);return out;
+      },
+      async open(data,direction){
+        ensure(data.byteLength>=28,'Truncated reply');
+        return decodePacket(await subtle.decrypt({name:'AES-GCM',iv:data.subarray(0,12)},await key(direction),data.subarray(12)));
+      }
+    };
+  }
+  const api = { keyPair, channel, readReply, decodePacket, parsePacket, VERSION, MAX_ACTIVE, MAX_CHARACTERS, MAX_ARRAY_LENGTH, ensure, plain, pack, unpack, clone, validateInput, prepareInput, validateCosmetic, validateInteraction, inputTypes, tradeTypes, entityInputs };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.KinksTogetherCore = api;
 })(globalThis);

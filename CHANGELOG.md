@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.21 - KD 5.5.14
+
+- use copy invite instead of sending a bare ip. update the host and guest together
+- preserve guest seats on export and import
+- limit incoming replies and pending connection requests
+- changing an offered restraint requires fresh consent
+- keep profile ids out of public rosters
+
 ## 0.6.20 - KD 5.5.14
 
 - check packet fields on both sides before passing data to the game
