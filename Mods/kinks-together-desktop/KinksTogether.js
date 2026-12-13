@@ -1,4 +1,4 @@
-/* Kinks Together. Copyright (c) 2026. All Rights Reserved. */
+/* Kinks Together. Copyright (c) 2026. SPDX-License-Identifier: MIT */
 (function (root) {
   'use strict';
   const VERSION = 11;
@@ -179,7 +179,7 @@
   else root.KinksTogetherCore = api;
 })(globalThis);
 
-/* Kinks Together. Copyright (c) 2026. All Rights Reserved. */
+/* Kinks Together. Copyright (c) 2026. SPDX-License-Identifier: MIT */
 (function(root){
   'use strict';
   const bytes = text => new TextEncoder().encode(text);
@@ -217,7 +217,7 @@
   const api={digest,secret,identity,hex,hashBytes,sha256};if(typeof module==='object'&&module.exports)module.exports=api;else root.KinksTogetherProfile=api;
 })(globalThis);
 
-/* Kinks Together. Copyright (c) 2026. All Rights Reserved. */
+/* Kinks Together. Copyright (c) 2026. SPDX-License-Identifier: MIT */
 (function(root){
   'use strict';
   const core=typeof module==='object'&&module.exports?require('./core.js'):root.KinksTogetherCore;
@@ -347,7 +347,7 @@
   const api={HostSaves,readSaveData};if(typeof module==='object'&&module.exports)module.exports=api;else root.KinksTogetherSaves=api;
 })(globalThis);
 
-/* Kinks Together. Copyright (c) 2026. All Rights Reserved. */
+/* Kinks Together. Copyright (c) 2026. SPDX-License-Identifier: MIT */
 (function(root){
   'use strict';
   const core=typeof module==='object'&&module.exports?require('./core.js'):root.KinksTogetherCore;
@@ -430,7 +430,7 @@
   const api={AppearanceClient};if(typeof module==='object'&&module.exports)module.exports=api;else root.KinksTogetherAppearance=api;
 })(globalThis);
 
-/* Kinks Together. Copyright (c) 2026. All Rights Reserved. */
+/* Kinks Together. Copyright (c) 2026. SPDX-License-Identifier: MIT */
 (function(root) {
   'use strict';
   const core = typeof module === 'object' && module.exports ? require('./core.js') : root.KinksTogetherCore;
@@ -562,7 +562,7 @@
   const api={WorldContexts};if(typeof module==='object'&&module.exports)module.exports=api;else root.KinksTogetherWorlds=api;
 })(globalThis);
 
-/* Kinks Together. Copyright (c) 2026. All Rights Reserved. */
+/* Kinks Together. Copyright (c) 2026. SPDX-License-Identifier: MIT */
 (function(root){
   'use strict';
   const core=typeof module==='object'&&module.exports?require('./core.js'):root.KinksTogetherCore;
@@ -724,7 +724,7 @@
   const api={SupportActions};if(typeof module==='object'&&module.exports)module.exports=api;else root.KinksTogetherSupport=api;
 })(globalThis);
 
-/* Kinks Together. Copyright (c) 2026. All Rights Reserved. */
+/* Kinks Together. Copyright (c) 2026. SPDX-License-Identifier: MIT */
 (function(root){
   'use strict';
   const core=typeof module==='object'&&module.exports?require('./core.js'):root.KinksTogetherCore;
@@ -896,7 +896,7 @@
   const api={StockBridge};if(typeof module==='object'&&module.exports)module.exports=api;else root.KinksTogetherStockBridge=api;
 })(globalThis);
 
-/* Kinks Together. Copyright (c) 2026. All Rights Reserved. */
+/* Kinks Together. Copyright (c) 2026. SPDX-License-Identifier: MIT */
 (function(root){
   'use strict';
   function patchMelee(original){
@@ -995,7 +995,7 @@
   const api={CombatSupport,patchMelee};if(typeof module==='object'&&module.exports)module.exports=api;else root.KinksTogetherCombat=api;
 })(globalThis);
 
-/* Kinks Together. Copyright (c) 2026. All Rights Reserved. */
+/* Kinks Together. Copyright (c) 2026. SPDX-License-Identifier: MIT */
 (function (root) {
   'use strict';
   const core = typeof module === 'object' && module.exports ? require('./core.js') : root.KinksTogetherCore;
@@ -1519,7 +1519,7 @@
   else root.KinksTogetherParty = api;
 })(globalThis);
 
-/* Kinks Together. Copyright (c) 2026. All Rights Reserved. */
+/* Kinks Together. Copyright (c) 2026. SPDX-License-Identifier: MIT */
 (function (root) {
   'use strict';
   const core = typeof module === 'object' && module.exports ? require('./core.js') : root.KinksTogetherCore;
@@ -2242,7 +2242,7 @@
   else root.KinksTogetherAdapter = api;
 })(globalThis);
 
-/* Kinks Together. Copyright (c) 2026. All Rights Reserved. */
+/* Kinks Together. Copyright (c) 2026. SPDX-License-Identifier: MIT */
 (function(root){
   'use strict';
   function isolateControls(node,read,write){
@@ -2467,7 +2467,7 @@
   root.KinksTogetherMenu={GameMenu,isolateControls};
 })(globalThis);
 
-/* Kinks Together. Copyright (c) 2026. All Rights Reserved. */
+/* Kinks Together. Copyright (c) 2026. SPDX-License-Identifier: MIT */
 (function (root) {
   'use strict';
   if (root.KinksTogether) return;

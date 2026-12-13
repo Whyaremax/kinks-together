@@ -1,4 +1,4 @@
-/* Kinks Together. Copyright (c) 2026. All Rights Reserved. */
+/* Kinks Together. Copyright (c) 2026. SPDX-License-Identifier: MIT */
 'use strict';
 const path=require('node:path');
 const {fileURLToPath}=require('node:url');

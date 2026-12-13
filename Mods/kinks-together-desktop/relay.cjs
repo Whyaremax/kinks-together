@@ -1,4 +1,4 @@
-/* Kinks Together. All Rights Reserved. */
+/* Kinks Together. SPDX-License-Identifier: MIT */
 const http=require('node:http'),https=require('node:https');
 const {randomBytes,createHash,timingSafeEqual,scrypt}=require('node:crypto');
 const {inflateSync}=require('node:zlib');const core=require('./core.js');
