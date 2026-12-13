@@ -175,8 +175,7 @@
     return value;
   }
   const api = { VERSION, MAX_ACTIVE, MAX_CHARACTERS, MAX_ARRAY_LENGTH, ensure, plain, pack, unpack, clone, validateInput, prepareInput, validateCosmetic, validateInteraction, inputTypes, tradeTypes, entityInputs };
-  if (typeof module === 'object' && module.exports) module.exports = api;
-  else root.KinksTogetherCore = api;
+  root.KinksTogetherCore = api;
 })(globalThis);
 
 /* Kinks Together. Copyright (c) 2026. SPDX-License-Identifier: MIT */
@@ -214,13 +213,13 @@
       return hex(await root.crypto.subtle.sign('HMAC',key,bytes('KinksTogether:'+campaign)));
     }};
   }
-  const api={digest,secret,identity,hex,hashBytes,sha256};if(typeof module==='object'&&module.exports)module.exports=api;else root.KinksTogetherProfile=api;
+  const api={digest,secret,identity,hex,hashBytes,sha256};root.KinksTogetherProfile=api;
 })(globalThis);
 
 /* Kinks Together. Copyright (c) 2026. SPDX-License-Identifier: MIT */
 (function(root){
   'use strict';
-  const core=typeof module==='object'&&module.exports?require('./core.js'):root.KinksTogetherCore;
+  const core=root.KinksTogetherCore;
   function readSaveData(read, code) {
     const decode = read('KinkyDungeonDecompressSave');
     return JSON.parse(decode ? decode(code, undefined, false) : read('LZString').decompressFromBase64(code));
@@ -321,10 +320,12 @@
     commit(extension) {
       core.ensure(this.slot,'No party save slot');
       // Capture only after the relay commits a complete round or roster.
-      const native=this.generate();native.KinksTogether=JSON.parse(JSON.stringify(extension));
-      this.native=JSON.parse(JSON.stringify(native));this.committed=native.KinksTogether;
+      const native=this.generate();native.KinksTogether=extension;
+      this.native=JSON.parse(JSON.stringify(native));this.committed=this.native.KinksTogether;
       this.pending=this.native;
-      clearTimeout(this.timer);this.timer=setTimeout(()=>void this.flush().catch(error=>this.onError(error)),500);
+      // Continuous ticks must neither starve the autosave nor compress a
+      // complete dungeon on every tick. Explicit save/leave still flush now.
+      if(!this.timer)this.timer=setTimeout(()=>void this.flush().catch(error=>this.onError(error)),2500);
     }
     async flush() {
       clearTimeout(this.timer);this.timer=null;
@@ -344,13 +345,13 @@
     }
     end() { clearTimeout(this.timer);this.write('KDSaveSlot',this.previousSlot);this.loaded=this.resuming?this.committed||this.loaded:null;this.committed=null;this.native=null;if(!this.resuming)this.slot=null; }
   }
-  const api={HostSaves,readSaveData};if(typeof module==='object'&&module.exports)module.exports=api;else root.KinksTogetherSaves=api;
+  const api={HostSaves,readSaveData};root.KinksTogetherSaves=api;
 })(globalThis);
 
 /* Kinks Together. Copyright (c) 2026. SPDX-License-Identifier: MIT */
 (function(root){
   'use strict';
-  const core=typeof module==='object'&&module.exports?require('./core.js'):root.KinksTogetherCore;
+  const core=root.KinksTogetherCore;
   class AppearanceClient {
     constructor(a,read,request){this.a=a;this.read=read;this.request=request;this.images=new Map();this.sources=new Map();this.last='';this.lastCapture=0;this.busy=false;this.error=null;this.closed=false;this.lastSprites=new Map();this.lastPortraits=new Map();}
     capture(kind){
@@ -427,13 +428,13 @@
     restore(assets){for(const [hash,png] of Object.entries(assets||{}))this.sources.set(hash,png);}
     dispose(){this.closed=true;this.hide();const sprites=this.read('kdpixisprites');for(const p of this.a.roster){const key='kt-avatar-'+p.id,sprite=sprites?.get(key);if(sprite){sprite.destroy();sprites.delete(key);}}for(const image of this.images.values())image.texture.destroy(true);this.images.clear();this.sources.clear();}
   }
-  const api={AppearanceClient};if(typeof module==='object'&&module.exports)module.exports=api;else root.KinksTogetherAppearance=api;
+  const api={AppearanceClient};root.KinksTogetherAppearance=api;
 })(globalThis);
 
 /* Kinks Together. Copyright (c) 2026. SPDX-License-Identifier: MIT */
 (function(root) {
   'use strict';
-  const core = typeof module === 'object' && module.exports ? require('./core.js') : root.KinksTogetherCore;
+  const core = root.KinksTogetherCore;
   const names = ['KDMapData','KDCurrentWorldSlot','MiniGameKinkyDungeonLevel','MiniGameKinkyDungeonCheckpoint','KDCommanderRoles','KDUniqueBulletHits','KDMapExtraData','KinkyDungeonGrid_Last','KDSparseLightCache','KDLightBlockers'];
   const cacheNames = ['KDPathCache','KDEnemyCache','KDEnemiesCache','KDThoughtBubbles','KDRestraintsCache','KinkyDungeonTargetTile','KinkyDungeonTargetTileLocation'];
   class WorldContexts {
@@ -559,13 +560,13 @@
       const world=this.read('KDWorldMap')||{};for(const slot of Object.values(world))slot.data={};for(const [key,state] of this.maps){const [x,y,room]=JSON.parse(key);world[x+','+y] ||= {x,y,data:{}};world[x+','+y].data[room]=state.KDMapData;}this.write('KDWorldMap',world);
     }
   }
-  const api={WorldContexts};if(typeof module==='object'&&module.exports)module.exports=api;else root.KinksTogetherWorlds=api;
+  const api={WorldContexts};root.KinksTogetherWorlds=api;
 })(globalThis);
 
 /* Kinks Together. Copyright (c) 2026. SPDX-License-Identifier: MIT */
 (function(root){
   'use strict';
-  const core=typeof module==='object'&&module.exports?require('./core.js'):root.KinksTogetherCore;
+  const core=root.KinksTogetherCore;
   class SupportActions {
     constructor(p,check){this.p=p;this.check=check;this.reset();}
     get a(){return this.p.adapter;} get state(){return this.p.state;}
@@ -721,13 +722,13 @@
       }return false;
     }
   }
-  const api={SupportActions};if(typeof module==='object'&&module.exports)module.exports=api;else root.KinksTogetherSupport=api;
+  const api={SupportActions};root.KinksTogetherSupport=api;
 })(globalThis);
 
 /* Kinks Together. Copyright (c) 2026. SPDX-License-Identifier: MIT */
 (function(root){
   'use strict';
-  const core=typeof module==='object'&&module.exports?require('./core.js'):root.KinksTogetherCore;
+  const core=root.KinksTogetherCore;
   class StockBridge {
     constructor(adapter,read,write){this.a=adapter;this.read=read;this.write=write;this.context=null;}
     get p(){return this.a.interactions;}
@@ -893,7 +894,7 @@
       }
     }
   }
-  const api={StockBridge};if(typeof module==='object'&&module.exports)module.exports=api;else root.KinksTogetherStockBridge=api;
+  const api={StockBridge};root.KinksTogetherStockBridge=api;
 })(globalThis);
 
 /* Kinks Together. Copyright (c) 2026. SPDX-License-Identifier: MIT */
@@ -992,14 +993,14 @@
       });
     }
   }
-  const api={CombatSupport,patchMelee};if(typeof module==='object'&&module.exports)module.exports=api;else root.KinksTogetherCombat=api;
+  const api={CombatSupport,patchMelee};root.KinksTogetherCombat=api;
 })(globalThis);
 
 /* Kinks Together. Copyright (c) 2026. SPDX-License-Identifier: MIT */
 (function (root) {
   'use strict';
-  const core = typeof module === 'object' && module.exports ? require('./core.js') : root.KinksTogetherCore;
-  const supportModule = typeof module === 'object' && module.exports ? require('./support.js') : root.KinksTogetherSupport;
+  const core = root.KinksTogetherCore;
+  const supportModule = root.KinksTogetherSupport;
   const { clone, pack, unpack, validateInteraction, tradeTypes } = core;
   class InteractionError extends Error {}
   function check(ok, message) { if (!ok) throw new InteractionError(message); }
@@ -1515,18 +1516,17 @@
     }
   }
   const api = { PartyInteractions };
-  if (typeof module === 'object' && module.exports) module.exports = api;
-  else root.KinksTogetherParty = api;
+  root.KinksTogetherParty = api;
 })(globalThis);
 
 /* Kinks Together. Copyright (c) 2026. SPDX-License-Identifier: MIT */
 (function (root) {
   'use strict';
-  const core = typeof module === 'object' && module.exports ? require('./core.js') : root.KinksTogetherCore;
-  const partyModule = typeof module === 'object' && module.exports ? require('./party.js') : root.KinksTogetherParty;
-  const bridgeModule=typeof module==='object'&&module.exports?require('./stock-bridge.js'):root.KinksTogetherStockBridge;
-  const combatModule=typeof module==='object'&&module.exports?require('./combat.js'):root.KinksTogetherCombat;
-  const worldsModule = typeof module === 'object' && module.exports ? require('./worlds.js') : root.KinksTogetherWorlds;
+  const core = root.KinksTogetherCore;
+  const partyModule = root.KinksTogetherParty;
+  const bridgeModule=root.KinksTogetherStockBridge;
+  const combatModule=root.KinksTogetherCombat;
+  const worldsModule = root.KinksTogetherWorlds;
   const { ensure, clone, pack, unpack } = core;
   // These names are fixed source bindings, never strings received from a peer.
   // Global lexical bindings in the stock bundle are not window properties.
@@ -1932,6 +1932,22 @@
       state.KinkyDungeonTargetingSpellItem=item||null;
       state.KinkyDungeonTargetingSpellWeapon=target?.weapon?binding('KDWeapon')?.get()?.({name:target.weapon}):null;
     }
+    filterGuestItems(inventory) {
+      for(const [type,lookup] of [['consumable','KDConsumable'],['weapon','KDWeapon'],['outfit','KDOutfit'],['looserestraint','KDRestraint'],['restraint','KDRestraint']]){
+        const items=inventory?.get(type),resolve=binding(lookup)?.get();
+        if(!items||typeof resolve!=='function')continue;
+        for(const [id,item] of items){
+          if(!item||!resolve(item)){items.delete(id);continue;}
+          if(type==='restraint'){
+            let layer=item;
+            while(layer.dynamicLink){
+              if(!resolve(layer.dynamicLink))layer.dynamicLink=layer.dynamicLink.dynamicLink;
+              else layer=layer.dynamicLink;
+            }
+          }
+        }
+      }
+    }
     fromWire(wire) {
       const value = unpack(wire);
       if (value.KinkyDungeonSpells) {
@@ -1986,6 +2002,9 @@
         state.KinkyDungeonCurrentFilter = presentation.inventoryFilter ?? 'All';
       }
       this.restore(this.personal, state);
+      // Resolve variants against this snapshot's tables. Only the decoded
+      // guest copy is filtered. Every new snapshot retries missing definitions.
+      if(!this.isHost)this.filterGuestItems(state.KinkyDungeonInventory);
       this.restorePath(id);
       this.appliedPresentation = presentation?.revision ?? 0;
       this.characters.set(id, this.character()); this.roster = clone(view.party);
@@ -2158,7 +2177,7 @@
     resolve(batch) {
       this.setRoster(batch.players);
       this.interactions.beginRound(batch.round);
-      const tick = this.tick?.get(); let delta = 0;
+      const tick = this.tick?.get(); let delta = batch.timed ? 1 : 0;
       const actionTimes = new Map();
       this.stairActions=new Set(batch.actions.filter(a=>['move','movestairs'].includes(a.input.type)).map(a=>a.playerId));
       try {
@@ -2238,8 +2257,7 @@
     }
   }
   const api = { StockAdapter };
-  if (typeof module === 'object' && module.exports) module.exports = api;
-  else root.KinksTogetherAdapter = api;
+  root.KinksTogetherAdapter = api;
 })(globalThis);
 
 /* Kinks Together. Copyright (c) 2026. SPDX-License-Identifier: MIT */
@@ -2405,7 +2423,7 @@
       const button=(label,call)=>{const b=root.document.createElement('button');b.textContent=label;Object.assign(b.style,{margin:'8px 8px 0 0',font:'inherit',padding:'8px 16px',background:'#242a36',color:'#eee',border:'1px solid #e9b84b'});b.onclick=call;box.append(b);return b;};
       return {overlay,box,field,button};
     }
-    joinDialog(advanced=false){
+    joinDialog(advanced=true){
       const f=this.form('Join game');if(!f)return;
       if(!advanced) {
         const ip=f.field('Host IP',this.lastHostIP||'');
@@ -2441,6 +2459,7 @@
         ip.focus();
         return;
       }
+      f.button('Direct IP (legacy hosts)',()=>{f.overlay.remove();this.joinDialog(false);});
       const name=f.field('Your name',this.name.value),address=f.field('Server address',this.address.value),room=f.field('Room code',this.room.value),password=f.field('Room password',this.password.value,'password');
       const error=root.document.createElement('p');error.style.color='#ffc5ad';f.box.append(error);
       const join=f.button('Join game',async()=>{
@@ -2477,13 +2496,29 @@
   let pendingInput=null,pollFlight=null,leaving=false,leaveFlight=null;
   const read=name=>{try{return new Function('return '+name)();}catch{return undefined;}},write=(name,value)=>{try{new Function('value',name+'=value')(value);}catch{}};
   let saveError=null,inputError=null;
-  let embeddedRelay=null,localStarting=false,menus=null;
+  let menus=null;
   let externalCreateToken='';
   const saves=new root.KinksTogetherSaves.HostSaves(read,write,error=>{saveError=error.message;show('Party save failed: '+error.message);});saves.onSaved=()=>{saveError=null;};saves.install();
   const soloSend=read('KDSendInput');if(soloSend)write('KDSendInput',(...args)=>{if(saves.loaded&&!session){show('Open Menu, Multiplayer, then Host this world to resume.');return '';}return soloSend(...args);});
   let lastSnapshot = -1, rosterKey = '', sequence = 0, solo = null, generation = 0, initialized = false, paused = false, lastError = null;
   const address={value:'http://127.0.0.1:7788'}, name={value:'Player'};
   const room={value:''}, password={value:''}, individualMovement={checked:true};
+  const turnRates=[500,750,1000,1500,2000,3000,5000,10000];
+  const speedLabel=ms=>ms===1000?'1 turn per second':ms===500?'2 turns per second':'1 turn every '+ms/1000+'s';
+  let selectedTurnMs,changingSpeed=false;
+  async function setTurnSpeed(ms){
+    const current=session;
+    ensure(current?.host&&!paused&&!leaving,'Only the active host can change turn speed');
+    ensure(turnRates.includes(ms)&&!changingSpeed,'Choose a valid turn speed');
+    changingSpeed=true;
+    try{
+      const result=await request('/clock',{turnMs:ms},current);
+      if(current===session){
+        current.settings=adapter.settings={...result.settings};
+        partyMenu.notify(speedLabel(ms));
+      }
+    }finally{changingSpeed=false;}
+  }
   function element(tag,text,parent) {
     const node=document.createElement(tag);
     if (text) node.textContent=text;
@@ -2538,6 +2573,125 @@
     connecting = true;
     try { return await connectCore(host,{direct,hostIP,beforeJoin}); } finally { connecting = false; }
   }
+  const modChunk=2*1024*1024,modLimit=128*1024*1024;
+  const archiveName=name=>typeof name==='string'&&name.length<=200&&/^[^\\/:*?"<>|\x00-\x1f]+\.zip$/i.test(name);
+  async function archiveHash(blob){
+    return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await blob.arrayBuffer())),x=>x.toString(16).padStart(2,'0')).join('');
+  }
+  async function localMods(){
+    const files=new Map(),mods=[];
+    for(const entry of read('KDModLoadOrder')||[]){
+      const file=entry.mod,name=file?.name||entry.name;
+      if(!archiveName(name)||!file?.size||typeof file.arrayBuffer!=='function')continue;
+      const hash=await archiveHash(file);
+      mods.push({name,hash,size:file.size});files.set(hash,file);
+    }
+    return {mods,files};
+  }
+  function differences(host,local){
+    ensure(Array.isArray(host)&&host.length<=256&&host.every(m=>m&&archiveName(m.name)&&/^[a-f0-9]{64}$/.test(m.hash)&&Number.isSafeInteger(m.size)&&m.size>0),'Invalid host mod list');
+    const missing=host.filter(m=>!local.some(x=>x.hash===m.hash));
+    const extra=local.filter(m=>!host.some(x=>x.hash===m.hash));
+    return {missing,extra,changed:host.length!==local.length||host.some((m,i)=>local[i]?.hash!==m.hash)};
+  }
+  function modDialog(title,message,choices,owner){
+    return new Promise(resolve=>{
+      const d=document.createElement('dialog');
+      d.style.cssText='background:#25242b;color:#fff;border:1px solid #aa9470;padding:22px;max-width:min(580px,85vw);max-height:85vh;font:17px monospace;white-space:pre-wrap;overflow:auto;overflow-wrap:anywhere';
+      const h=document.createElement('strong');h.textContent=title;d.append(h);
+      const p=document.createElement('p');p.textContent=message;d.append(p);
+      const finish=value=>{if(owner){delete owner.cancelModDialog;delete owner.modProgress;}d.close();d.remove();resolve(value);};
+      if(owner){owner.cancelModDialog=()=>finish('leave');owner.modProgress=text=>{p.textContent=text;};}
+      d.oncancel=e=>{e.preventDefault();finish('leave');};
+      for(const [value,label,disabled] of choices){
+        const b=document.createElement('button');b.textContent=label;b.disabled=!!disabled;b.type='button';
+        b.style.cssText='display:block;width:100%;padding:10px;margin-top:8px;font:inherit;color:inherit;background:#39383c;border:1px solid #aa9470;cursor:pointer';
+        if(disabled)b.style.opacity='.45';
+        b.onclick=()=>finish(value);d.append(b);
+      }
+      root.KinksTogetherMenu.isolateControls(d,read,write);
+      document.body.append(d);d.showModal();d.querySelector('button:not(:disabled)')?.focus();
+    });
+  }
+  async function shareMod(current,info){
+    if(current.sharing||current.lastTransfer===info.id||session!==current)return;
+    current.sharing=true;
+    try{
+      const file=current.archives?.get(info.hash);
+      const valid=file&&file.size<=modLimit&&Number.isInteger(info.offset)&&info.offset>=0&&info.offset<file.size&&info.offset%modChunk===0&&info.length===Math.min(modChunk,file.size-info.offset);
+      if(valid&&!current.permissions.has(info.hash)){
+        const answer=await modDialog('Share mod with this room?',file.name+'\n\nA player wants to download this ZIP. Allow anyone with access to this room to download it until you stop hosting? Only share mods you have permission to redistribute.',[['leave','Decline'],['allow','Share this ZIP']],current);
+        current.permissions.set(info.hash,answer==='allow');
+      }
+      if(session!==current)return;
+      const data={id:info.id,denied:true};
+      if(valid&&current.permissions.get(info.hash)){
+        const bytes=new Uint8Array(await file.slice(info.offset,info.offset+info.length).arrayBuffer());
+        let raw='';for(let i=0;i<bytes.length;i+=16384)raw+=String.fromCharCode(...bytes.subarray(i,i+16384));
+        data.chunk=btoa(raw);data.denied=false;
+      }
+      await request('/mods/send',data,current);current.lastTransfer=info.id;
+    }finally{current.sharing=false;}
+  }
+  async function downloadMod(mod,target,password,progress,signal){
+    ensure(mod.size<=modLimit,'ZIP exceeds the 128 MiB download limit');
+    const parts=[];
+    for(let offset=0;offset<mod.size;offset+=modChunk){
+      let reply;
+      for(let tries=0;tries<12;tries++){
+        signal?.throwIfAborted();progress(offset);
+        reply=await request('/campaign',{password,modHash:mod.hash,offset},target);
+        signal?.throwIfAborted();
+        if(!reply.waiting)break;
+      }
+      ensure(!reply.waiting,'Host did not respond');ensure(!reply.denied,'Host declined to share this ZIP');
+      const length=Math.min(modChunk,mod.size-offset);
+      ensure(typeof reply.chunk==='string'&&reply.chunk.length===4*Math.ceil(length/3),'Incomplete download');
+      const raw=atob(reply.chunk);ensure(raw.length===length,'Incomplete download');
+      const bytes=new Uint8Array(length);for(let i=0;i<length;i++)bytes[i]=raw.charCodeAt(i);
+      parts.push(bytes);
+      if(offset+length<mod.size)await new Promise(done=>setTimeout(done,510));
+    }
+    const blob=new Blob(parts,{type:'application/zip'});
+    ensure(await archiveHash(blob)===mod.hash,'Mod checksum mismatch');
+    const magic=new Uint8Array(await blob.slice(0,4).arrayBuffer());
+    ensure(magic.join(',')==='80,75,3,4','Invalid ZIP header');
+    return blob;
+  }
+  async function checkMods(target,password,host){
+    if(!host)return;
+    const {mods}=await localMods(),{missing,extra,changed}=differences(host,mods);
+    if(!changed)return;
+    const labels=[];
+    if(missing.length)labels.push('Missing or different on your side\n'+missing.map(m=>m.name).join('\n'));
+    if(extra.length)labels.push('Only on your side or different\n'+extra.map(m=>m.name).join('\n'));
+    if(!missing.length&&!extra.length)labels.push('The mod load order differs.');
+    const pending=missing.filter(m=>m.size<=modLimit);
+    let note=missing.some(m=>m.size>modLimit)?'ZIPs above 128 MiB need manual installation.':'';
+    for(;;){
+      const action=await modDialog('Mod mismatch',[...labels,'Some items may be hidden. Missing scripts or assets can break gameplay. Only install ZIPs from hosts you trust.',note].filter(Boolean).join('\n\n'),
+        [['leave','Leave immediately'],['download','Download mod from host',!pending.length],['accept','Accept missing assets and join']]);
+      if(action==='accept')return;
+      if(action!=='download')throw Error('Left before joining');
+      const selected=await modDialog('Choose a ZIP','Save it, review it and install it before rejoining. Downloads do not run automatically.',
+        [['leave','Back'],...pending.map(m=>[m,m.name+' ('+(m.size/1048576).toFixed(1)+' MiB)'])]);
+      if(selected==='leave')continue;
+      const ctl=new AbortController(),owner={};
+      const dialog=modDialog('Downloading '+selected.name,'Waiting for host approval…',[['leave','Leave immediately']],owner);
+      try{
+        const job=downloadMod(selected,target,password,offset=>{
+          if(offset)owner.modProgress('Downloading · '+Math.floor(100*offset/selected.size)+'%');
+        },ctl.signal);
+        const blob=await Promise.race([job,dialog.then(()=>null)]);
+        if(!blob){ctl.abort();throw Error('Left before joining');}
+        const link=document.createElement('a');link.href=URL.createObjectURL(blob);link.download=selected.name;
+        document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(link.href),60000);
+        pending.splice(pending.indexOf(selected),1);
+        note='Download requested for '+selected.name+'. Check Downloads, then leave and install it before rejoining.';
+      }catch(e){if(ctl.signal.aborted)throw e;note='Download failed. '+e.message;}
+      finally{owner.cancelModDialog?.();}
+    }
+  }
   async function connectCore(host,{direct,hostIP,beforeJoin}) {
     const mine = ++generation;
     const target = hostIP===undefined ? base() : {url:directOrigin(hostIP)};
@@ -2545,21 +2699,33 @@
     let invitation;
     if(hostIP!==undefined) {
       invitation=await request('/direct',{gameVersion:read('TextGet')('KDVersionStr')},target);
+      target.room=invitation.room;
+    }
+    const roomPassword=direct ? '' : password.value;
+    let campaign;
+    if(!host){
+      if(!invitation)target.room=room.value.trim();
+      campaign=await request('/campaign',{password:roomPassword},target);
+      await checkMods(target,roomPassword,campaign.mods);
+      ensure(generation===mine,'Connection cancelled');
       beforeJoin?.();
     }
     const a = prepare();
-    const roomPassword=direct ? '' : password.value;
     const profile=await root.KinksTogetherProfile.identity(localStorage);target.profileId=profile.id;
     const loaded=host?saves.loaded:null;
     const startingSnapshot=loaded?.snapshot||pendingSave;
     if (host) {
-      target.createToken=embeddedRelay?.createToken||externalCreateToken;
+      target.createToken=externalCreateToken;
       target.campaignId=loaded?.campaignId||root.KinksTogetherProfile.secret();
       target.token=await profile.token(target.campaignId);target.room='creating';stash(target);
-      target.settings=loaded?.settings||{individualMovement:individualMovement.checked};
+      const savedSettings=loaded?.settings||startingSnapshot?.settings;
+      target.settings={individualMovement:individualMovement.checked,...savedSettings,
+        turnMs:selectedTurnMs??(turnRates.includes(savedSettings?.turnMs)?savedSettings.turnMs:1000)};
       target.identities=loaded?.identities||startingSnapshot?.party?.map(p=>({id:p.id,name:p.name}))||[];
+      const {mods,files}=await localMods();target.archives=files;target.permissions=new Map();
       await saves.begin(!!loaded);
-      const result = await request('/create', { token: target.token, name: target.name, password: roomPassword, gameVersion: a.version, campaignId:target.campaignId, profileId:target.profileId, identities:target.identities, settings:target.settings }, target);
+      const result = await request('/create', { mods, token: target.token, name: target.name, password: roomPassword, gameVersion: a.version, campaignId:target.campaignId, profileId:target.profileId, identities:target.identities, settings:target.settings }, target);
+      target.settings=result.settings||target.settings;
       target.room = result.room; target.id = 1; target.round = 0; room.value = result.room;
       target.host = true; stash(target);
     } else {
@@ -2568,8 +2734,6 @@
         target.campaignId=invitation.campaignId;
         target.name='Player '+profile.id.slice(0,8);
       } else {
-        target.room=room.value.trim();
-        const campaign=await request('/campaign',{password:roomPassword},target);
         target.campaignId=campaign.campaignId;
       }
       target.token=await profile.token(target.campaignId);stash(target);
@@ -2597,6 +2761,7 @@
       if (target.host) {
         if (startingSnapshot) {
           a.restoreSnapshot(startingSnapshot);
+          a.settings={...a.settings,...target.settings};
           if(startingSnapshot===pendingSave)pendingSave=null;
         }
         a.characters.set(1, a.character());
@@ -2607,7 +2772,7 @@
       a.appearanceClient.restore(loaded?.assets);a.appearances=clone(loaded?.appearances||{});
       a.requestSave=()=>void saves.flush().catch(error=>{saveError=error.message;show('Party save failed: '+error.message);});
       if(target.host && loaded){for(const [hash,png] of Object.entries(loaded.assets||{}))await request('/asset',{hash,png},target);await request('/appearance/restore',{appearances:loaded.appearances||{}},target);}
-      pollTimer = setInterval(() => void poll(), 300);
+      pollTimer = setInterval(() => void poll(), 125);
       await poll();
       partyMenu.reset();
       teammate.message('Click a teammate to interact. Right-click yourself for requests.');
@@ -2620,7 +2785,7 @@
     const current=session,submission={current,round:current.round,sequence:++sequence,input,retry:false};pendingInput=submission;
     const sending=request('/input',{round:submission.round,sequence:submission.sequence,input},current);submission.sending=sending;
     try {
-      await sending;if(session===current)show('Action queued; waiting for the party');
+      await sending;if(session===current&&pendingInput===submission)show('Action queued for the next turn');
     } catch (error) {
       if(session!==current||pendingInput!==submission)return;
       if(error.transportFailure){submission.retry=true;show('Checking whether the relay received your action');return;}
@@ -2630,7 +2795,11 @@
   async function reconcileInput(result,current){
     const submission=pendingInput;if(!submission||submission.current!==current)return;
     if((result.sequence||0)>=submission.sequence){pendingInput=null;return;}
-    if(result.round>submission.round){pendingInput=null;inputError='Your action did not reach the relay before the turn ended; choose it again';return;}
+    // A poll may cross an in-flight input. The relay can hold it for the
+    // following tick, so wait for a sequence acknowledgement across that edge.
+    if(result.round>submission.round+(result.settings?.turnMs?1:0)){
+      pendingInput=null;inputError='Your action did not reach the relay before the turn ended; choose it again';return;
+    }
     if(!submission.retry||result.resolving)return;
     submission.retry=false;
     try{await request('/input',{round:submission.round,sequence:submission.sequence,input:submission.input},current);}
@@ -2693,8 +2862,10 @@
         throw error;
       }
       if (session !== current) return;
+      if(current.host&&result.modRequest)void shareMod(current,result.modRequest).catch(()=>{});
       await reconcileInput(result,current);if(session!==current)return;
       if(result.identities)current.identities=result.identities;
+      if(result.settings&&!changingSpeed)current.settings=adapter.settings={...result.settings};
       adapter.appearances=clone(result.appearances||adapter.appearances||{});
       for(const [id,cosmetic] of Object.entries(result.cosmetics||{}))if(adapter.cosmetics[id]!==cosmetic){adapter.cosmetics[id]=cosmetic;}
       sequence = Math.max(sequence, result.sequence || 0);
@@ -2704,7 +2875,7 @@
       if(current.host&&pendingPublication&&result.round===pendingPublication.data.round){
         commitSave(pendingPublication.snapshot,current);rosterKey=pendingPublication.data.rosterRevision;pendingPublication=null;
       }
-      queued = !!pendingInput || result.resolving || result.ready.includes(current.id);
+      queued = !!pendingInput || result.ready.includes(current.id) || (result.resolving&&!result.settings?.turnMs);
       if (current.host) {
         const key = result.rosterRevision;
         if (result.batch) {
@@ -2712,7 +2883,8 @@
           ensure(pendingPublication.data.round===result.batch.round+1,'Unexpected pending publication round');
           const {snapshot,data}=pendingPublication;
           await publish(snapshot,data,current);commitSave(snapshot,current);pendingPublication=null;
-          current.round = result.batch.round + 1; rosterKey = result.batch.rosterRevision; queued = false;
+          current.round = result.batch.round + 1; rosterKey = result.batch.rosterRevision;
+          queued = !!pendingInput || result.ready.includes(current.id);
         } else if (key !== rosterKey) {
           adapter.setRoster(result.players);
           try {
@@ -2754,6 +2926,7 @@
     if(session?.host){try{await saveParty();}catch(error){saveError=error.message;throw new Error('Party save failed; retry Save party before leaving: '+error.message);}}
     generation++; clearInterval(pollTimer); pollTimer = null;
     const old = session; session = null;pendingPublication=null;pendingInput=null;
+    old?.cancelModDialog?.();
     partyMenu.reset();
     teammate.reset();
     if (old) try { await request('/leave', {}, old); } catch { /* Local cleanup still runs. */ }
@@ -2764,7 +2937,6 @@
       adapter.players.set([adapter.personal.KinkyDungeonPlayerEntity.get()]);
     }
     if(old?.host)saves.end();
-    if(embeddedRelay){await root.kinksTogetherDesktop.stop();embeddedRelay=null;}
     adapter = null; solo = null; queued = false; show('Disconnected. Solo state restored.');menus?.onLeave();
   }
   function download() {
@@ -2788,74 +2960,41 @@
       upload.value='';
     }
   };
-  async function hostLocal(options={port:7788,localOnly:false}){
-    ensure(root.kinksTogetherDesktop,'Install the desktop relay integration to host automatically');
-    ensure(!localStarting&&!connecting&&!session,'A party is already active or starting');prepare();
-    const direct=options.directJoin===true;
-    ensure(direct||options.localOnly||password.value.length>=12,'Choose a room password with at least 12 characters');
-    localStarting=true;
-    try{
-      embeddedRelay=await root.kinksTogetherDesktop.start(options);address.value=embeddedRelay.url;
-      await connect(true,{direct});
-      partyMenu.close();
-    }catch(error){if(embeddedRelay){await root.kinksTogetherDesktop.stop().catch(()=>{});embeddedRelay=null;}throw error;}
-    finally{localStarting=false;}
-  }
   function hostDialog(){
-    ensure(!session&&!connecting&&!localStarting,'Leave the current party first');prepare();
+    ensure(!session&&!connecting,'Leave the current party first');prepare();
     if(document.getElementById('kt-host-dialog'))return;
     const overlay=element('div','',document.body);overlay.id='kt-host-dialog';
     Object.assign(overlay.style,{position:'fixed',inset:'0',zIndex:'2147483647',background:'#000a',display:'grid',placeItems:'center',color:'#eee',font:'16px sans-serif'});
     const box=element('div','',overlay);Object.assign(box.style,{background:'#3e485d',padding:'24px',border:'1px solid #e9b84b',borderRadius:'6px',width:'520px',maxWidth:'90vw',maxHeight:'90vh',overflow:'auto',font:'20px monospace'});
     element('strong','Host game',box);
-    const automatic=!!root.kinksTogetherDesktop;
-    const connectionError=element('p','',box);
-    connectionError.style.color='#ffc5ad';
-    connectionError.setAttribute('role','status');
-    if(automatic) {
-      element('p','Anyone who can reach your LAN or VPN address can join.',box);
-      const direct=button('Host by IP',async()=>{
-        direct.disabled=true;
-        connectionError.textContent='';
-        try {
-          await hostLocal({port:7788,localOnly:false,directJoin:true});
-          overlay.remove();
-        } catch(e) {
-          connectionError.textContent=e.message;
-        } finally {
-          direct.disabled=false;
-        }
-      },box);
-      direct.id='kt-host-direct';
-    }
-    const settings=automatic?element('details','',box):box;
-    if(automatic)element('summary','Advanced hosting',settings);
-    const mode=element('select','',settings);mode.id='kt-host-mode';mode.style.display='block';mode.style.margin='12px 0';
-    for(const [value,label,disabled] of [['local','Host on this computer',!automatic],['external','Use a dedicated server',false]]){const option=element('option',label,mode);option.value=value;option.disabled=disabled;}
-    mode.value=automatic?'local':'external';
-    if(!automatic)element('p','Browser players can use an existing relay.',settings);
+    const rateRow=element('label','Turn speed  ',box);
+    rateRow.style.cssText='display:block;margin-top:14px';
+    const rate=element('select','',rateRow);rate.id='kt-host-speed';rate.style.font='inherit';
+    const savedRate=saves.loaded?.settings?.turnMs??pendingSave?.settings?.turnMs;
+    for(const ms of turnRates)element('option',speedLabel(ms),rate).value=String(ms);
+    rate.value=String(turnRates.includes(savedRate)?savedRate:1000);
+    element('p','Time keeps moving even if everyone waits or opens a menu.',box);
+    const settings=box;
+    element('p','Use a running Kinks Together relay. Share the room code and password with your party.',box);
     function input(label,id,value,type='text'){const row=element('label',label,settings);row.style.display='block';row.style.margin='10px 0';const node=element('input','',row);node.id=id;node.type=type;node.value=value;Object.assign(node.style,{display:'block',width:'100%',boxSizing:'border-box',font:'inherit',padding:'6px',background:'#242a36',color:'#eee',border:'1px solid #e9b84b'});return node;}
     const hostName=input('Your name','kt-host-name',name.value);
     const secret=input('Room password (12+ characters)','kt-host-password',password.value||root.KinksTogetherProfile.secret().slice(0,20));
     const relayAddress=input('Existing relay URL','kt-host-url',address.value);
     const createKey=input('Server hosting key (from the dedicated server)','kt-host-create-key',externalCreateToken,'password');
-    const port=input('Port (0 selects an available port)','kt-host-port','7788','number');port.min='0';port.max='65535';
-    const localRow=element('label','',settings),localOnly=element('input','',localRow);localOnly.type='checkbox';element('span',' This computer only',localRow);
     const movementRow=element('label','',settings),movement=element('input','',movementRow);movement.type='checkbox';movement.checked=individualMovement.checked;element('span',' Allow individual movement between floors',movementRow);movementRow.style.display='block';
-    const advanced=element('details','',settings);element('summary','Relay settings',advanced);advanced.append(port.parentElement,localRow);
-    const note=element('p','The relay runs while the host game stays open.',settings);
     const error=element('p','',settings);error.style.color='#ffc5ad';error.id='kt-host-error';
     const start=button('Host game',async()=>{
       start.disabled=true;error.textContent='';
-      try{name.value=hostName.value;password.value=secret.value;individualMovement.checked=movement.checked;
-        if(mode.value==='local')await hostLocal({port:Number(port.value),localOnly:localOnly.checked});else{address.value=relayAddress.value;externalCreateToken=createKey.value.trim();await connect(true);partyMenu.open('Session');}
+      try{selectedTurnMs=Number(rate.value);name.value=hostName.value;password.value=secret.value;individualMovement.checked=movement.checked;
+        ensure(secret.value.length>=12,'Choose a room password with at least 12 characters');
+        ensure(createKey.value.trim(),'Enter the hosting key printed by the relay');
+        address.value=relayAddress.value;externalCreateToken=createKey.value.trim();await connect(true);partyMenu.open('Session');
         overlay.remove();
       }catch(e){error.textContent=e.message;}finally{start.disabled=false;}
     },settings);start.id='kt-host-start';
-    button('Cancel',()=>{if(!start.disabled&&!localStarting&&!connecting)overlay.remove();},box);
-    mode.onchange=()=>{const local=mode.value==='local';advanced.hidden=!local;relayAddress.parentElement.style.display=local?'none':'block';createKey.parentElement.style.display=local?'none':'block';note.hidden=!local;};mode.onchange();
+    button('Cancel',()=>{if(!start.disabled&&!connecting)overlay.remove();},box);
     root.KinksTogetherMenu?.isolateControls(overlay,read,write);
-    for(const b of box.querySelectorAll('button'))Object.assign(b.style,{font:'inherit',padding:'8px 16px',background:'#242a36',color:'#eee',border:'1px solid #e9b84b'});(automatic?box.querySelector('#kt-host-direct'):hostName).focus();
+    for(const b of box.querySelectorAll('button'))Object.assign(b.style,{font:'inherit',padding:'8px 16px',background:'#242a36',color:'#eee',border:'1px solid #e9b84b'});hostName.focus();
   }
   const interact = data => submit('ktInteract',data);
   const helpMethods=[
@@ -3252,6 +3391,13 @@
       this.button('AllowItems','Allow helpful items · '+(view?.allowItems?'On':'Off'),left,390,555,
         ()=>interact({op:'allowItems',allow:!view.allowItems}),unlocked);
       this.button('Leave','Leave multiplayer',left,590,555,leave,!leaving);
+      const ms=session.settings?.turnMs;
+      if(ms&&session.host){
+        const index=turnRates.indexOf(ms),canChange=!changingSpeed&&!paused&&!leaving;
+        this.button('Slower','−',left,527,65,()=>setTurnSpeed(turnRates[index+1]),canChange&&index>=0&&index<turnRates.length-1);
+        this.text(speedLabel(ms),left+278,555,410,22);
+        this.button('Faster','+',left+490,527,65,()=>setTurnSpeed(turnRates[index-1]),canChange&&index>0);
+      }else if(ms)this.text(speedLabel(ms),left+278,555,530,22);
       this.button('Back','Back to menu',535,730,555,()=>this.close());
       this.button('Resume','Return to game',1120,730,610,play);
 
@@ -3266,7 +3412,7 @@
           this.notify('Party saved in slot '+saves.slot);
         },!leaving);
         this.button('Export','Export party save',1436,315,294,download);
-        const endpoints=embeddedRelay?.addresses?.length ? embeddedRelay.addresses : [session.url];
+        const endpoints=[session.url];
         const choices=endpoints.map(url=>{
           const parsed=new URL(url);
           const address=session.direct?(parsed.port==='7788'?parsed.hostname:parsed.host):url;
@@ -3289,6 +3435,6 @@
   const partyMenu=new PartyMenu();
 
   root.addEventListener('beforeunload', () => { if (session) void fetch(session.url + '/leave', { method: 'POST', keepalive: true, headers: { 'content-type': 'application/json', authorization: 'Bearer ' + session.token }, body: JSON.stringify({ version: VERSION, room: session.room }) }); });
-  root.KinksTogether = { hostLocal, openHostDialog:hostDialog, host: (options={}) => {if(options.createKey!==undefined)externalCreateToken=String(options.createKey);return connect(true);}, join: () => connect(false), joinDirect: (hostIP,beforeJoin) => connect(false,{direct:true,hostIP,beforeJoin}), leave, wait: () => submit('tick', { delta: 1 }), interact, refreshAppearance:()=>adapter?.appearanceClient.update(true), saveParty, exportSave: download, get connected() { return !!session; }, get teammates() { return clone(adapter?.publicRoster || []); }, get inventory() { return session && initialized ? adapter.interactions.inventoryView(session.id) : []; }, get interactions() { return session && initialized ? adapter.interactions.view(session.id) : null; }, get diagnostics() { return {saveSlot:saves.slot,saveError,individualMovement:adapter?.settings.individualMovement,appearanceError:adapter?.appearanceClient?.error, playerId: session?.id, round: session?.round, initialized, paused, lastError, inputError }; } };
+  root.KinksTogether = { openHostDialog:hostDialog, host: (options={}) => {if(options.createKey!==undefined)externalCreateToken=String(options.createKey);return connect(true);}, join: () => connect(false), joinDirect: (hostIP,beforeJoin) => connect(false,{direct:true,hostIP,beforeJoin}), leave, wait: () => submit('tick', { delta: 1 }), interact, refreshAppearance:()=>adapter?.appearanceClient.update(true), saveParty, exportSave: download, get connected() { return !!session; }, get teammates() { return clone(adapter?.publicRoster || []); }, get inventory() { return session && initialized ? adapter.interactions.inventoryView(session.id) : []; }, get interactions() { return session && initialized ? adapter.interactions.view(session.id) : null; }, get diagnostics() { return {saveSlot:saves.slot,saveError,individualMovement:adapter?.settings.individualMovement,appearanceError:adapter?.appearanceClient?.error, playerId: session?.id, round: session?.round, initialized, paused, lastError, inputError }; } };
   if(root.KinksTogetherMenu){menus=new root.KinksTogetherMenu.GameMenu({read,write,api:root.KinksTogether,partyMenu,hostDialog,address,name,room,password,saves,onError:error=>{inputError=error.message;show(error.message);}});menus.install();root.KinksTogether.openMultiplayer=()=>menus.open();}
 })(globalThis);

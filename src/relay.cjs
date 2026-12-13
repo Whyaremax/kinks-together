@@ -8,7 +8,32 @@ const validToken = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(v
 const validName = value => typeof value === 'string' && /^[\p{L}\p{N} _-]{1,24}$/u.test(value) && value.trim() === value;
 const MAX_BODY = 16 * 1024 * 1024;
 const paths=new Set(['/create','/direct','/campaign','/join','/poll','/map/reset','/map','/asset','/asset/reset','/asset/get','/appearance','/appearance/restore','/input','/snapshot','/leave']);
-const bodyLimit=path=>['/map','/snapshot'].includes(path)?MAX_BODY:['/asset','/appearance'].includes(path)?400*1024:64*1024;
+paths.add('/mods/send');
+paths.add('/clock');
+function turnInterval(ms){
+  requireRequest(Number.isInteger(ms)&&ms>=500&&ms<=10000,'Use 0.5 to 10 seconds per turn');
+  return ms;
+}
+const chunkSize=2*1024*1024;
+const bodyLimit=path=>path==='/mods/send'?3*1024*1024:['/map','/snapshot'].includes(path)?MAX_BODY:['/asset','/appearance'].includes(path)?400*1024:64*1024;
+function modManifest(list){
+  requireRequest(Array.isArray(list)&&list.length<=256,'Invalid mod list');
+  return list.map(m=>{
+    requireRequest(plain(m)&&typeof m.name==='string'&&m.name.length<=200&&/^[^\\/:*?"<>|\x00-\x1f]+\.zip$/i.test(m.name)&&validToken(m.hash)&&Number.isSafeInteger(m.size)&&m.size>0,'Invalid mod entry');
+    return {name:m.name,hash:m.hash,size:m.size};
+  });
+}
+// One bounded, transient request per room. No filesystem access or archive cache.
+function requestMod(room,hash,offset){
+  const mod=room.mods?.find(m=>m.hash===hash);
+  requireRequest(mod&&Number.isSafeInteger(offset)&&offset>=0&&offset<mod.size&&offset%chunkSize===0,'Invalid mod request');
+  requireRequest(!room.transfer,'Another download is in progress',409);
+  return new Promise(resolve=>{
+    const timer=setTimeout(()=>finish({waiting:true}),7000);
+    function finish(result){clearTimeout(timer);room.transfer=null;resolve(result);}
+    room.transfer={info:{id:randomBytes(16).toString('hex'),hash,offset,length:Math.min(chunkSize,mod.size-offset)},finish};
+  });
+}
 function pngDimensions(bytes) {
   const crc=buffer=>{let c=0xffffffff;for(const b of buffer){c^=b;for(let i=0;i<8;i++)c=(c>>>1)^((c&1)?0xedb88320:0);}return (c^0xffffffff)>>>0;};
   requireRequest(bytes.length>=45&&bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])),'Expected PNG image');
@@ -28,7 +53,7 @@ function pngDimensions(bytes) {
 class RequestError extends Error { constructor(message, status = 400, code) { super(message); this.status = status; this.code = code; } }
 function requireRequest(ok, message, status) { if (!ok) throw new RequestError(message, status); }
 
-function createRelay({ roundMs = 5000, idleMs = 30000, now = Date.now, certificate, key, requirePassword = false,directJoin = false,createToken=randomBytes(32).toString('hex'),limits:configuredLimits={} } = {}) {
+function createRelay({ roundMs = 1000, idleMs = 30000, now = Date.now, certificate, key, requirePassword = false,directJoin = false,createToken=randomBytes(32).toString('hex'),limits:configuredLimits={} } = {}) {
   ensure(roundMs >= 50 && roundMs <= 60000 && idleMs >= 1000, 'Invalid relay timing');
   ensure(validToken(createToken),'Invalid room creation key');
   const limits={maxRooms:8,cacheBytes:128*1024*1024,bodyBytes:32*1024*1024,concurrentRequests:32,admissionBurst:32,admissionPerSecond:2,...configuredLimits};
@@ -47,7 +72,7 @@ function createRelay({ roundMs = 5000, idleMs = 30000, now = Date.now, certifica
     finally{if(passwordQueue.length)passwordQueue.shift()();else passwordWorkers--;}
   }
   const rooms = new Map();
-  function discardRoom(room){cachedBytes-=room.mapBytes+room.assetBytes+room.snapshotBytes;rooms.delete(room.id);}
+  function discardRoom(room){room.transfer?.finish({denied:true});cachedBytes-=room.mapBytes+room.assetBytes+room.snapshotBytes;rooms.delete(room.id);}
   function discardMap(room,hash){const map=room.maps.get(hash);if(map){room.mapBytes-=map.bytes;cachedBytes-=map.bytes;room.maps.delete(hash);}}
   const peers = room => [...room.players.values()].filter(p => p.connected);
   function roster(room) { return [...room.players.values()].map(({ id, name, connected, profileId }) => ({ id, name, connected, ...(profileId ? {profileId} : {}) })); }
@@ -60,14 +85,19 @@ function createRelay({ roundMs = 5000, idleMs = 30000, now = Date.now, certifica
     player.connected = true; player.lastSeen = now();
   }
   function finishRound(room) {
-    if (room.batch || !room.pending.size || room.rosterRevision !== room.publishedRosterRevision) return;
+    if (room.batch || !room.snapshot || room.rosterRevision !== room.publishedRosterRevision) return;
+    const time=now(),period=room.settings.turnMs;
+    // Anchor to the scheduled tick, not the completion of the previous upload.
+    // After a stall, skip elapsed deadlines instead of replaying missed turns.
+    if(room.deadline===null){room.deadline=time+period;return;}
+    if(time<room.deadline)return;
     const active = peers(room);
-    if (active.some(p => !room.pending.has(p.id)) && now() < room.deadline) return;
     room.batch = {
+      timed:true,
       round: room.round, rosterRevision: room.rosterRevision, players: roster(room),
       actions: active.sort((a, b) => a.id - b.id).map(p => ({ playerId: p.id, input: room.pending.get(p.id) || { type: 'ktIdle', data: {} } }))
     };
-    room.batchStarted = now(); room.pending.clear(); room.deadline = null; room.revision++;
+    room.batchStarted = time; room.pending.clear(); room.deadline = time-room.deadline>=period?time+period:room.deadline+period; room.revision++;
   }
   function authenticate(room, token) {
     requireRequest(validToken(token), 'Invalid credentials', 401);
@@ -132,7 +162,8 @@ function createRelay({ roundMs = 5000, idleMs = 30000, now = Date.now, certifica
       } else if (path === '/campaign') {
         const found=rooms.get(data.room);requireRequest(found,'Room is closed or does not exist',404);
         requireRequest(typeof data.password==='string' && data.password.length<=128 && timingSafeEqual(await passwordHash(data.password,found.salt),found.password),'Wrong room password',401);
-        result={campaignId:found.campaignId};
+        requireRequest(rooms.get(found.id)===found,'Room is closed',404);
+        result=data.modHash!==undefined?await requestMod(found,data.modHash,data.offset):{campaignId:found.campaignId,mods:found.mods};
       } else if (path === '/create') {
         requireRequest(rooms.size < limits.maxRooms, 'Relay is full', 503);
         requireRequest(validToken(data.token) && validName(data.name), 'Invalid identity');
@@ -154,6 +185,8 @@ function createRelay({ roundMs = 5000, idleMs = 30000, now = Date.now, certifica
             room.players.set(saved.id,{...saved,hash:saved.hash||secretHash(randomBytes(32).toString('hex')),connected:false,lastSeen:now(),sequence:0,legacy:!saved.profileId});
           }
         }
+        room.settings.turnMs=data.settings?.turnMs===undefined?roundMs:turnInterval(data.settings.turnMs);
+        if(data.mods!==undefined)room.mods=modManifest(data.mods);
         rooms.set(id, room); result = { room: id, campaignId:room.campaignId, settings:room.settings, playerId: 1, round: 0, players: roster(room) };
       } else {
         const room = rooms.get(data.room);
@@ -185,10 +218,31 @@ function createRelay({ roundMs = 5000, idleMs = 30000, now = Date.now, certifica
           const token = request.headers.authorization?.replace(/^Bearer /, '');
           const player = authenticate(room, token);
           switch (path) {
+            case '/mods/send': {
+              requireRequest(player.id===1,'Only the host can share mods',403);
+              const transfer=room.transfer;
+              requireRequest(transfer&&data.id===transfer.info.id,'Download expired',409);
+              if(data.denied===true)transfer.finish({denied:true});
+              else{
+                requireRequest(typeof data.chunk==='string'&&data.chunk.length===4*Math.ceil(transfer.info.length/3)&&Buffer.from(data.chunk,'base64').length===transfer.info.length,'Invalid mod chunk');
+                transfer.finish({chunk:data.chunk});
+              }
+              result={};break;
+            }
+            case '/clock': {
+              requireRequest(player.id===1,'Only the host can set turn speed',403);
+              const ms=turnInterval(data.turnMs);
+              if(ms!==room.settings.turnMs){
+                room.settings.turnMs=ms;
+                room.deadline=room.snapshot?now()+ms:null;
+                room.revision++;
+              }
+              result={settings:room.settings};break;
+            }
             case '/poll':
               finishRound(room);
               result = { round: room.round, revision: room.revision, rosterRevision: room.rosterRevision, snapshotRevision: room.snapshotRevision, players: roster(room), ready: [...room.pending.keys()], resolving: !!room.batch, sequence: player.sequence, settings:room.settings, appearances:room.appearances, cosmetics:player.id===1?room.cosmetics:undefined };
-              if (player.id === 1) { result.batch = room.batch; result.identities=[...room.players.values()].map(({id,name,profileId,hash})=>({id,name,profileId,hash})); }
+              if (player.id === 1) { result.modRequest=room.transfer?.info; result.batch = room.batch; result.identities=[...room.players.values()].map(({id,name,profileId,hash})=>({id,name,profileId,hash})); }
               else if (room.snapshot && data.snapshotRevision !== room.snapshotRevision && room.snapshot.characters[String(player.id)] && (!room.snapshot.mapRefs || room.snapshot.party.some(p=>p.id===player.id&&p.connected&&room.maps.has(room.snapshot.mapRefs[p.mapId])))) {
                 result.view = { world: room.snapshot.mapRefs ? room.maps.get(room.snapshot.mapRefs[room.snapshot.party.find(p=>p.id===player.id)?.mapId])?.world : room.snapshot.world, character: room.snapshot.characters[String(player.id)], party: room.snapshot.party, interactions: room.snapshot.interactionViews?.[String(player.id)], presentation: room.snapshot.presentations?.[String(player.id)], cosmetic:room.snapshot.cosmetics?.[String(player.id)], mapId:room.snapshot.party.find(p=>p.id===player.id)?.mapId, settings:room.settings };
               }
@@ -231,13 +285,16 @@ function createRelay({ roundMs = 5000, idleMs = 30000, now = Date.now, certifica
               room.appearances=data.appearances;room.stagedAssets.delete(1);collectAssets(room);result={};break;
             }
             case '/input': {
-              requireRequest(!room.batch, 'The previous round is still resolving', 409);
-              requireRequest(data.round === room.round, 'Stale round; refresh state', 409);
+              finishRound(room);
+              // Retain an action arriving during the previous tick's publication.
+              // Never silently carry an input across more than one boundary.
+              const accepting=room.round+(room.batch?1:0);
+              requireRequest(data.round===room.round||(!room.batch&&data.round===room.round-1&&room.round>0),'Stale round; refresh state',409);
               requireRequest(Number.isSafeInteger(data.sequence) && data.sequence > player.sequence, 'Replayed input', 409);
               requireRequest(!room.pending.has(player.id), 'One action per round', 409);
               const input = validateInput(data.input);
-              player.sequence = data.sequence; room.pending.set(player.id, input); room.deadline ??= now() + roundMs;
-              finishRound(room); result = { queued: true }; break;
+              player.sequence = data.sequence; room.pending.set(player.id, input);
+              result = { queued: true, round:accepting }; break;
             }
             case '/snapshot': {
               requireRequest(player.id === 1, 'Only the game host can publish state', 403);
@@ -260,7 +317,10 @@ function createRelay({ roundMs = 5000, idleMs = 30000, now = Date.now, certifica
               const used=new Set(Object.values(snap.mapRefs||{}));for(const [hash,map] of room.maps)if(!used.has(hash))discardMap(room,hash);
  room.round = data.round; room.snapshotRevision++; room.revision++;
               room.publishedRosterRevision = data.rosterRevision;
-              if (data.purpose === 'round') room.batch = null;
+              if (data.purpose === 'round'){
+                room.batch = null;
+                if(room.deadline<=now())room.deadline=now()+room.settings.turnMs;
+              }else room.deadline=null;
               finishRound(room);
               result = { round: room.round, snapshotRevision: room.snapshotRevision, resolving: !!room.batch }; break;
             }

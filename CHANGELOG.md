@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.18 - KD 5.5.14
+
+- install it like any other mod zip
+- removed the desktop installer and electron hooks
+- moved hosting to a separate relay. join with the relay url, room code and password
+- kept direct ip join for older compatible hosts
+
 ## 0.6.15 - KD 5.5.14
 
 - Added multiplayer for Kinky Dungeon 5.5.14. Up to 8 players. Host by IP or join a friend from the main menu
