@@ -2401,7 +2401,7 @@
       if(!draw||!run||!render)return;
       const read=this.read;
       this.syncTheme();
-      const themed=()=>['rope','clean'].includes(this.theme);
+      const themed=()=>this.theme==='rope'||this.theme==='clean';
       const primary=['GameContinue','GameStart','LoadGame','KTMultiplayer','GameToggles','KDExitButton'];
       const drawMenuButton=(id,action,enabled,x,y,w,h,...rest)=>{
         const index=primary.indexOf(id);
@@ -2412,7 +2412,7 @@
         }
         return draw(id,action,enabled,x,y,w,h,...rest);
       };
-      this.write('DrawButtonKDEx',(id,action,enabled,x,y,w,h,...rest)=>{
+      const specialButton=(id,action,enabled,x,y,w,h,...rest)=>{
         if(read('KinkyDungeonState')==='Menu'){
           if(id==='GameStart')this.newWorldAction=action;
           if(!themed()&&x===825&&y>=600&&y<=840)y+=80;
@@ -2453,6 +2453,14 @@
         const result=drawMenuButton(id,action,enabled,x,y,w,h,...rest);
         if(id==='LoadGame'&&read('KinkyDungeonState')==='Menu')drawMenuButton('KTMultiplayer',()=>{this.open();return true;},true,825,600,350,64,'Multiplayer',read('KDBaseWhite')||'#fff','');
         return result;
+      };
+      // Most buttons need no layout changes. Forward optional mod arguments
+      // without collecting and spreading them twice on each frame.
+      this.write('DrawButtonKDEx',function(id,action,enabled,x,y,w,h){
+        const state=read('KinkyDungeonState');
+        if(state==='Menu'||(state==='Game'&&read('KinkyDungeonDrawState')==='Restart')||arguments.length<7)
+          return specialButton.apply(undefined,arguments);
+        return draw.apply(undefined,arguments);
       });
       const character=read('DrawCharacter');if(character)this.write('DrawCharacter',(...args)=>{
         if(themed()&&['KinksTogetherMultiplayer','KinksTogetherWorlds'].includes(read('KinkyDungeonState')))return;
@@ -2595,7 +2603,15 @@
   let session = null, adapter = null, pollTimer = null, busy = false, queued = false, pendingSave = null, pendingImport = null, connecting = false, pendingPublication = null;
   let pendingInput=null,pollFlight=null,leaving=false,leaveFlight=null;
   const identifier=name=>typeof name==='string'&&/^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(name);
-  const read=name=>{if(!identifier(name))return;try{return new Function('return '+name)();}catch{return undefined;}},write=(name,value)=>{if(!identifier(name))return;try{new Function('value',name+'=value')(value);}catch{}};
+  const read=name=>{
+    try{
+      // Read live KD bindings on every button without building two functions.
+      if(name==='KinkyDungeonState')return KinkyDungeonState;
+      if(name==='KinkyDungeonDrawState')return KinkyDungeonDrawState;
+      if(identifier(name))return new Function('return '+name)();
+    }catch{return undefined;}
+  };
+  const write=(name,value)=>{if(!identifier(name))return;try{new Function('value',name+'=value')(value);}catch{}};
   let saveError=null,inputError=null;
   let embeddedRelay=null,localStarting=false,menus=null;
   let externalCreateToken='';
