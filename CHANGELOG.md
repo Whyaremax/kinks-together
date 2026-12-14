@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.22 - KD 5.5.14
+
+- less garbage every frame, especially with inventory open
+- same multiplayer protocol as 0.6.21
+
 ## 0.6.21 - KD 5.5.14
 
 - use copy invite instead of sending a bare ip. update the host and guest together
