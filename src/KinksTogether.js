@@ -1642,6 +1642,17 @@
   const worldNames = ['KDMapData', 'KDMapExtraData', 'KinkyDungeonGrid_Last', 'KDSparseLightCache', 'KDLightBlockers', 'KDWorldMap', 'KDCurrentWorldSlot', 'MiniGameKinkyDungeonLevel', 'MiniGameKinkyDungeonCheckpoint', 'KinkyDungeonEnemyID', 'KinkyDungeonSpellID', 'KinkyDungeonCurrentTick', 'KinkyDungeonSeed', 'KDPersonalAlt', 'KDPersistentNPCs', 'KDDeletedIDs', 'KDCommanderRoles', 'KDUniqueBulletHits'];
   const worldFunctions = ['KDTickMaps', 'KinkyDungeonUpdateAngel', 'KinkyDungeonUpdateEnemies', 'KinkyDungeonUpdateBullets', 'KinkyDungeonUpdateBulletsCollisions', 'KDUpdateEffectTiles', 'KinkyDungeonUpdateTileEffects', 'KinkyDungeonUpdateJailKeys', 'KDCommanderUpdate', 'KinkyDungeonUpdateBulletVisuals', 'KDUpdatePersistentNPCFlags'];
 
+  // A remote player's animation may never advance on the host's screen.
+  // Keep this client's interpolation for nearby steps. Warps start at arrival.
+  function guestPosition(next,previous){
+    if(!next)return;
+    const near=previous&&Math.max(Math.abs(next.x-previous.x),Math.abs(next.y-previous.y))<=1;
+    for(const axis of ['x','y']){
+      const visual='visual_'+axis;
+      const value=near&&Number.isFinite(previous[visual])?previous[visual]:near?previous[axis]:next[axis];
+      next[visual]=Math.abs(value-next[axis])<=2?value:next[axis];
+    }
+  }
   class StockAdapter {
     constructor() {
       this.personal = {}; this.world = {}; this.hooks = []; this.characters = new Map(); this.roster = [];
@@ -2076,6 +2087,7 @@
       return { ...this.worlds.save(), settings:clone(this.settings), cosmetics:clone(this.cosmetics), world: pack(world), characters: Object.fromEntries([...this.characters].map(([id, state]) => [id, this.toWire(state)])), party: clone(this.publicRoster), presentations: Object.fromEntries([...this.characters].map(([id, state]) => [id, { revision: this.presentationRevisions.get(id) || 0, state:state.KinkyDungeonState, drawState: state.KinkyDungeonDrawState, inventoryFilter: state.KinkyDungeonCurrentFilter }])), cooperation: this.interactions.save(), interactionViews: Object.fromEntries(this.roster.map(p => [p.id, this.interactions.view(p.id)])) };
     }
     apply(view, id, forcePresentation = false) {
+      const previousPlayer=this.localId===id&&!forcePresentation?this.personal.KinkyDungeonPlayerEntity.get():null;
       this.rememberPath(this.active);
       const previousMap=this.worlds.location(this.active),previousState=this.personal.KinkyDungeonState?.get(),previousDraw=this.personal.KinkyDungeonDrawState?.get(),previousGame=this.personal.KDGameData.get();
       this.restore(this.world, unpack(view.world));
@@ -2087,6 +2099,8 @@
       this.activateCharacter(id,forcePresentation);
       this.worlds.locations.set(id,this.worlds.current);
       const state = this.fromWire(view.character), presentation = view.presentation;
+      if(!this.isHost&&!forcePresentation)guestPosition(state.KinkyDungeonPlayerEntity,
+        previousMap===this.worlds.location(id)?previousPlayer:null);
       const changed = forcePresentation || this.appliedPresentation === null || presentation && presentation.revision !== this.appliedPresentation;
       if (!changed) {
         for(const name of ['KinkyDungeonDrawState','KinkyDungeonCurrentFilter','KinkyDungeonTargetingSpell','KinkyDungeonTargetingSpellItem','KinkyDungeonTargetingSpellWeapon'])delete state[name];
@@ -2357,7 +2371,7 @@
       this.players.set(this.originalPlayers);binding('KinkyDungeonPlayer')?.set(this.originalCharacter);if(this.originalDefault)binding('KDGetDressList')?.get()?.() && (binding('KDGetDressList').get()().Default=this.originalDefault); this.applied = false;
     }
   }
-  const api = { StockAdapter };
+  const api = { StockAdapter, guestPosition };
   root.KinksTogetherAdapter = api;
 })(globalThis);
 
@@ -2534,6 +2548,9 @@
     }
     joinDialog(advanced=false){
       const f=this.form('Join game');if(!f)return;
+      const hint=root.document.createElement('p');
+      hint.textContent=advanced?'Paste the full invitation including # and the key. Ask the host for the room code and password.':'Paste everything from Copy invite, including # and the key. If you also have a room code, choose Join with room code.';
+      f.box.append(hint);
       if(!advanced) {
         const ip=f.field('Host invitation',this.lastHostIP||'');
         ip.id='kt-join-ip';
@@ -2556,27 +2573,31 @@
             f.overlay.remove();
           } catch(e) {
             if(!this.api.connected)this.onLeave();
-            error.textContent=e.transportFailure?'Could not reach the host. Check your invitation and confirm the host is online.':e.message;
+            error.textContent=e.transportFailure?'Could not reach the host. Check the LAN or VPN address and confirm the game is open.':e.message==='This host requires an advanced invitation'?'Choose Join with room code below. Ask the host for the room code and password.':e.message;
           } finally {
             join.disabled=false;
           }
         });
         join.id='kt-join-direct';
         ip.onkeydown=event=>{if(event.key==='Enter'){event.preventDefault();join.click();}};
-        f.button('Advanced join',()=>{if(!join.disabled){f.overlay.remove();this.joinDialog(true);}});
+        f.button('Join with room code',()=>{if(!join.disabled){
+          if(ip.value.trim())this.address.value=ip.value.trim();
+          f.overlay.remove();this.joinDialog(true);
+        }});
         f.button('Cancel',()=>{if(!join.disabled)f.overlay.remove();});
         ip.focus();
         return;
       }
-      const name=f.field('Your name',this.name.value),address=f.field('Server address',this.address.value),room=f.field('Room code',this.room.value),password=f.field('Room password',this.password.value,'password');
+      const name=f.field('Your name',this.name.value),address=f.field('Full invitation',this.address.value),room=f.field('Room code',this.room.value),password=f.field('Room password',this.password.value,'password');
       const error=root.document.createElement('p');error.style.color='#ffc5ad';f.box.append(error);
       const join=f.button('Join game',async()=>{
         join.disabled=true;error.textContent='';
-        try{this.name.value=name.value;this.address.value=address.value;this.room.value=room.value;this.password.value=password.value;
-          if(this.read('KinkyDungeonState')!=='Game')this.guestWorld();
-          await this.api.join();this.partyMenu.close();f.overlay.remove();
+        try{this.name.value=name.value;this.address.value=address.value.trim();this.room.value=room.value.trim();this.password.value=password.value;
+          await this.api.join(()=>{if(this.read('KinkyDungeonState')!=='Game')this.guestWorld();});this.partyMenu.close();f.overlay.remove();
         }catch(e){if(!this.api.connected)this.onLeave();error.textContent=e.message;}finally{join.disabled=false;}
-      });f.button('Cancel',()=>{if(!join.disabled)f.overlay.remove();});name.focus();
+      });
+      f.button('Back',()=>{if(!join.disabled){this.lastHostIP=address.value.trim();f.overlay.remove();this.joinDialog();}});
+      f.button('Cancel',()=>{if(!join.disabled)f.overlay.remove();});name.focus();
     }
     guestWorld(){
       if(this.read('KDSaveBusy')||this.read('KDSaveQueue')?.length)throw new Error('Wait for the current save to finish, then join again.');
@@ -2684,8 +2705,11 @@
   }
   function endpoint(value){
     const url=new URL(value);
+    if(root.location?.protocol==='https:'&&url.protocol==='http:'&&url.hostname!=='127.0.0.1')
+      throw new Error('This web page needs an HTTPS relay. Ask the host for the HTTPS invitation.');
     ensure(['http:','https:'].includes(url.protocol)&&!url.username&&!url.password&&url.pathname==='/'&&!url.search,'Use a relay address');
     const pin=url.hash.slice(1);
+    if(pin&&!root.crypto?.subtle)throw new Error('Open KD over HTTPS or on 127.0.0.1 to use encrypted invitations.');
     ensure(!pin||/^04[0-9a-f]{128}$/.test(pin),'Invalid host invitation');
     ensure(pin||url.protocol==='https:'||url.hostname==='127.0.0.1','Paste the complete invitation from the host');
     return {url:url.origin,pin};
@@ -2716,7 +2740,7 @@
   }
   const archiveName=name=>typeof name==='string'&&name.length<=200&&/^[^\\/:*?"<>|\x00-\x1f]+\.zip$/i.test(name);
   async function archiveHash(blob){
-    return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await blob.arrayBuffer())),x=>x.toString(16).padStart(2,'0')).join('');
+    return root.KinksTogetherProfile.hashBytes(new Uint8Array(await blob.arrayBuffer()));
   }
   async function localMods(){
     const mods=[];
@@ -3049,7 +3073,7 @@
     try{
       embeddedRelay=await root.kinksTogetherDesktop.start(options);address.value=embeddedRelay.url;
       await connect(true,{direct});
-      partyMenu.close();
+      partyMenu.open('Session');
     }catch(error){if(embeddedRelay){await root.kinksTogetherDesktop.stop().catch(()=>{});embeddedRelay=null;}throw error;}
     finally{localStarting=false;}
   }
@@ -3072,7 +3096,7 @@
     connectionError.style.color='#ffc5ad';
     connectionError.setAttribute('role','status');
     if(automatic) {
-      element('p','Share your invitation privately over a trusted channel.',box);
+      element('p','On the same LAN or VPN? Choose Host by invite, approve the network prompt, then Copy invite. Anyone who can reach this port can join. For a password use Advanced hosting.',box);
       const direct=button('Host by invite',async()=>{
         direct.disabled=true;
         connectionError.textContent='';
@@ -3089,31 +3113,38 @@
       direct.id='kt-host-direct';
     }
     const settings=automatic?element('details','',box):box;
-    if(automatic)element('summary','Advanced hosting',settings);
+    if(automatic)element('summary','Advanced hosting (password or dedicated server)',settings);
     const mode=element('select','',settings);mode.id='kt-host-mode';mode.style.display='block';mode.style.margin='12px 0';
     for(const [value,label,disabled] of [['local','Host on this computer',!automatic],['external','Use a dedicated server',false]]){const option=element('option',label,mode);option.value=value;option.disabled=disabled;}
     mode.value=automatic?'local':'external';
-    if(!automatic)element('p','Hosting by IP requires the host package. Guests only need KinksTogether.zip.',settings);
+    if(!automatic)element('p','Host through a dedicated relay. Ask the server operator for the relay invitation and private hosting key. Keep this game open during play.',settings);
     function input(label,id,value,type='text'){const row=element('label',label,settings);row.style.display='block';row.style.margin='10px 0';const node=element('input','',row);node.id=id;node.type=type;node.value=value;Object.assign(node.style,{display:'block',width:'100%',boxSizing:'border-box',font:'inherit',padding:'6px',background:'#242a36',color:'#eee',border:'1px solid #e9b84b'});return node;}
     const hostName=input('Your name','kt-host-name',name.value);
     const secret=input('Room password (12+ characters)','kt-host-password',password.value||root.KinksTogetherProfile.secret().slice(0,20));
-    const relayAddress=input('Existing relay URL','kt-host-url',address.value);
+    const relayAddress=input('Relay invitation including # and key','kt-host-url',address.value);
     const createKey=input('Server hosting key (from the dedicated server)','kt-host-create-key',externalCreateToken,'password');
     const port=input('Port (0 selects an available port)','kt-host-port','7788','number');port.min='0';port.max='65535';
     const localRow=element('label','',settings),localOnly=element('input','',localRow);localOnly.type='checkbox';element('span',' This computer only',localRow);
     const movementRow=element('label','',settings),movement=element('input','',movementRow);movement.type='checkbox';movement.checked=individualMovement.checked;element('span',' Allow individual movement between floors',movementRow);movementRow.style.display='block';
     const advanced=element('details','',settings);element('summary','Relay settings',advanced);advanced.append(port.parentElement,localRow);
     const note=element('p','The relay runs while the host game stays open.',settings);
+    const relayHelp=element('p','Run node server.cjs <LAN IP> 7788 from the extracted relay folder. Paste both values printed by the relay above. Keep the hosting key private. Leave this game open to run the world.',settings);
     const error=element('p','',settings);error.style.color='#ffc5ad';error.id='kt-host-error';
     const start=button('Host game',async()=>{
       start.disabled=true;error.textContent='';
       try{selectedTurnMs=Number(rate.value);name.value=hostName.value;password.value=secret.value;individualMovement.checked=movement.checked;
-        if(mode.value==='local')await hostLocal({port:Number(port.value),localOnly:localOnly.checked});else{address.value=relayAddress.value;externalCreateToken=createKey.value.trim();await connect(true);partyMenu.open('Session');}
+        if(mode.value==='local')await hostLocal({port:Number(port.value),localOnly:localOnly.checked});else{address.value=relayAddress.value.trim();externalCreateToken=createKey.value.trim();await connect(true);partyMenu.open('Session');}
         overlay.remove();
       }catch(e){error.textContent=e.message;}finally{start.disabled=false;}
     },settings);start.id='kt-host-start';
     button('Cancel',()=>{if(!start.disabled&&!localStarting&&!connecting)overlay.remove();},box);
-    mode.onchange=()=>{const local=mode.value==='local';advanced.hidden=!local;relayAddress.parentElement.style.display=local?'none':'block';createKey.parentElement.style.display=local?'none':'block';note.hidden=!local;};mode.onchange();
+    mode.onchange=()=>{const local=mode.value==='local';advanced.hidden=!local;relayAddress.parentElement.style.display=local?'none':'block';createKey.parentElement.style.display=local?'none':'block';note.hidden=!local;relayHelp.hidden=local;};mode.onchange();
+    if(automatic){
+      const dedicated=button('Use a dedicated server',()=>{
+        settings.open=true;mode.value='external';mode.onchange();relayAddress.focus();
+      },box);
+      box.insertBefore(dedicated,settings);
+    }
     root.KinksTogetherMenu?.isolateControls(overlay,read,write);
     for(const b of box.querySelectorAll('button'))Object.assign(b.style,{font:'inherit',padding:'8px 16px',background:'#242a36',color:'#eee',border:'1px solid #e9b84b'});(automatic?box.querySelector('#kt-host-direct'):hostName).focus();
   }
@@ -3542,13 +3573,23 @@
         this.text('Host invitation',1425,416,600,26);
         const address=this.picker('Address',choices,1120,445,610);
         const copy=async value=>{
-          await navigator.clipboard.writeText(value);
-          this.notify('Copied to clipboard');
+          try{
+            await navigator.clipboard.writeText(value);
+            this.notify('Copied to clipboard');
+          }catch{
+            const form=menus.form('Copy manually');
+            if(!form)return;
+            const field=form.field('Select and copy this value privately',value);
+            field.readOnly=true;
+            form.button('Done',()=>form.overlay.remove());
+            field.focus();field.select();
+          }
         };
         this.button('Copy','Copy invite',1120,517,610,()=>copy(address));
         if(!session.direct){
-          this.text('Room '+session.room,1425,608,590,24);
-          this.button('CopyPassword','Copy password',1120,635,610,()=>copy(password.value));
+          this.text('Room '+session.room,1425,605,590,24);
+          this.button('CopyRoom','Copy room code',1120,635,295,()=>copy(session.room));
+          this.button('CopyPassword','Copy password',1435,635,295,()=>copy(password.value));
         }
       }
     }
@@ -3556,6 +3597,6 @@
   const partyMenu=new PartyMenu();
 
   root.addEventListener('beforeunload',()=>{if(session)void request('/leave',{},session).catch(()=>{});});
-  root.KinksTogether = { hostLocal, openHostDialog:hostDialog, host: (options={}) => {if(options.createKey!==undefined)externalCreateToken=String(options.createKey);return connect(true);}, join: () => connect(false), joinDirect: (hostIP,beforeJoin) => connect(false,{direct:true,hostIP,beforeJoin}), leave, wait: () => submit('tick', { delta: 1 }), interact, refreshAppearance:()=>adapter?.appearanceClient.update(true), saveParty, exportSave: download, get connected() { return !!session; }, get teammates() { return clone(adapter?.publicRoster || []); }, get inventory() { return session && initialized ? adapter.interactions.inventoryView(session.id) : []; }, get interactions() { return session && initialized ? adapter.interactions.view(session.id) : null; }, get diagnostics() { return {saveSlot:saves.slot,saveError,individualMovement:adapter?.settings.individualMovement,appearanceError:adapter?.appearanceClient?.error, playerId: session?.id, round: session?.round, initialized, paused, lastError, inputError }; } };
+  root.KinksTogether = { hostLocal, openHostDialog:hostDialog, host: (options={}) => {if(options.createKey!==undefined)externalCreateToken=String(options.createKey);return connect(true);}, join: beforeJoin => connect(false,{beforeJoin}), joinDirect: (hostIP,beforeJoin) => connect(false,{direct:true,hostIP,beforeJoin}), leave, wait: () => submit('tick', { delta: 1 }), interact, refreshAppearance:()=>adapter?.appearanceClient.update(true), saveParty, exportSave: download, get connected() { return !!session; }, get teammates() { return clone(adapter?.publicRoster || []); }, get inventory() { return session && initialized ? adapter.interactions.inventoryView(session.id) : []; }, get interactions() { return session && initialized ? adapter.interactions.view(session.id) : null; }, get diagnostics() { return {saveSlot:saves.slot,saveError,individualMovement:adapter?.settings.individualMovement,appearanceError:adapter?.appearanceClient?.error, playerId: session?.id, round: session?.round, initialized, paused, lastError, inputError }; } };
   if(root.KinksTogetherMenu){menus=new root.KinksTogetherMenu.GameMenu({read,write,api:root.KinksTogether,partyMenu,hostDialog,address,name,room,password,saves,onError:error=>{inputError=error.message;show(error.message);}});menus.install();root.KinksTogether.openMultiplayer=()=>menus.open();}
 })(globalThis);

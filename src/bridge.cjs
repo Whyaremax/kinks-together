@@ -6,29 +6,32 @@ const os=require('node:os');
 const {randomBytes}=require('node:crypto');
 const {createRelay}=require('./relay.cjs');
 
-// Claim a profile before Chromium opens IndexedDB. The first window owns
-// the usual saves, and later windows get persistent, separate profiles.
+// Never interpret a failed lock as permission to open a different save store.
 function selectProfile(app){
-  if(!app.requestSingleInstanceLock || app.isReady())return;
+  if(!app.requestSingleInstanceLock)return;
+  if(app.isReady())throw new Error('Profile selection must happen before game startup.');
   const fs=require('node:fs');
   const primary=app.getPath('userData');
-  const legacy=process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA,'KD-Multiplayer-Guest-0611');
-  for(let index=1;index<=8;index++){
-    if(index>1){
-      let directory=primary+' - Player '+index;
-      if(index===2 && legacy && fs.existsSync(legacy) && !app.commandLine.hasSwitch('user-data-dir')
-          && primary===path.join(app.getPath('appData'),app.name))directory=legacy;
-      fs.mkdirSync(directory,{recursive:true});
-      app.setPath('userData',directory);
-      app.setPath('sessionData',directory);
-    }
-    if(app.requestSingleInstanceLock())return;
+  const index=app.commandLine.hasSwitch('kt-player')?app.commandLine.getSwitchValue('kt-player'):'1';
+  if(!/^[1-8]$/.test(index))throw new Error('Choose a local player number from 1 to 8.');
+  if(index!=='1'){
+    const legacy=process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA,'KD-Multiplayer-Guest-0611');
+    let directory=primary+' - Player '+index;
+    if(index==='2' && legacy && fs.existsSync(legacy) && !app.commandLine.hasSwitch('user-data-dir')
+        && primary===path.join(app.getPath('appData'),app.name))directory=legacy;
+    fs.mkdirSync(directory,{recursive:true});
+    app.setPath('userData',directory);
+    app.setPath('sessionData',directory);
   }
-  throw new Error('All eight local game profiles are already in use.');
+  if(!app.requestSingleInstanceLock())throw new Error('Cannot open the selected KD profile. Close other KD windows and retry. For a second local player use --kt-player=2. Each player has separate settings, costumes and saves.');
 }
 
 function install({app,ipcMain,dialog}){
-  selectProfile(app);
+  try{selectProfile(app);}catch(error){
+    dialog.showErrorBox('Kinks Together profile',error.message);
+    app.exit(1);
+    return false;
+  }
   const owners=new Map(),starting=new Map();
   const root=app.getAppPath();
   const pages=new Set([path.resolve(root,'index.html')]);
@@ -102,4 +105,4 @@ function install({app,ipcMain,dialog}){
   app.on('before-quit',()=>{for(const relay of owners.values()){relay.unwatch();relay.server.closeAllConnections();relay.server.close();}owners.clear();});
   return {stop,owners};
 }
-module.exports={install};
+module.exports={install,selectProfile};

@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.6.24 - KD 5.5.14
+
+- play from your local game files in a browser with KinksTogether-Web.zip
+- optional HTTPS for the dedicated relay, plus manual copy when clipboard access is blocked
+- same protocol as 0.6.23
+
+## 0.6.23 - KD 5.5.14
+
+- guests stop replaying the last step when a new round comes in
+- a busy profile now stops startup instead of switching to another set of outfits and settings. use `--kt-player=2` for a second local window
+- hosting opens the invite screen. password rooms have a copy room code button and joining keeps the invitation when you switch modes
+- added a standalone relay zip and launch instructions. the world host still needs to stay in game
+- update the host package and guest mod. same network protocol as 0.6.22
+
 ## 0.6.22 - KD 5.5.14
 
 - less garbage every frame, especially with inventory open
